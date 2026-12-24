@@ -1,25 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="650" viewBox="0 0 1200 650">
-  <defs>
-    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#486581"/></marker>
-    <style>
-      .title{font:700 28px sans-serif;fill:#17324d}.task{font:700 18px sans-serif;fill:#17324d}.text{font:16px sans-serif;fill:#334e68}.small{font:14px sans-serif;fill:#486581}.box{stroke:#829ab1;stroke-width:2;rx:14}.line{stroke:#486581;stroke-width:3;fill:none;marker-end:url(#arrow)}
-    </style>
-  </defs>
-  <rect width="1200" height="650" fill="#f7fafc"/>
-  <text x="600" y="44" text-anchor="middle" class="title">算子优化学习路线：从语义正确到端到端验证</text>
-  <rect x="45" y="95" width="250" height="150" fill="#e6f6f5" class="box"/><text x="70" y="130" class="task">Task 0 · 语义与执行</text><text x="70" y="170" class="text">算子输入输出、GPU 执行</text><text x="70" y="202" class="text">先建立性能指标</text>
-  <path d="M295 170 H330" class="line"/>
-  <rect x="330" y="95" width="250" height="150" fill="#e6f6f5" class="box"/><text x="355" y="130" class="task">Task 1 · Kernel 基础</text><text x="355" y="170" class="text">tile、load / store</text><text x="355" y="202" class="text">正确性与最小实现</text>
-  <path d="M580 170 H615" class="line"/>
-  <rect x="615" y="95" width="250" height="150" fill="#fff4e6" class="box"/><text x="640" y="130" class="task">Task 2 · 访存与布局</text><text x="640" y="170" class="text">带宽、layout、occupancy</text><text x="640" y="202" class="text">解释 kernel 代价</text>
-  <path d="M865 170 H900" class="line"/>
-  <rect x="900" y="95" width="255" height="150" fill="#fff4e6" class="box"/><text x="925" y="130" class="task">Task 3 · 融合与组件</text><text x="925" y="170" class="text">减少中间张量与访存</text><text x="925" y="202" class="text">连接模型组件</text>
-  <path d="M1027 245 V300 H900" class="line"/>
-  <rect x="615" y="300" width="250" height="150" fill="#eef2ff" class="box"/><text x="640" y="335" class="task">Task 4 · 硬件执行</text><text x="640" y="375" class="text">Tensor Core、stream</text><text x="640" y="407" class="text">计算与搬运重叠</text>
-  <path d="M615 375 H580" class="line"/>
-  <rect x="330" y="300" width="250" height="150" fill="#eef2ff" class="box"/><text x="355" y="335" class="task">Task 5 · 调优与分析</text><text x="355" y="375" class="text">autotune、trace、归因</text><text x="355" y="407" class="text">比较候选配置</text>
-  <path d="M330 375 H295" class="line"/>
-  <rect x="45" y="300" width="250" height="150" fill="#f0f4f8" class="box"/><text x="70" y="335" class="task">Task 6 · 项目收口</text><text x="70" y="375" class="text">Block、workload、决策</text><text x="70" y="407" class="text">回到端到端收益</text>
-  <path d="M170 450 V510 H1030 V450" class="line"/>
-  <rect x="300" y="510" width="600" height="75" fill="#ffffff" class="box"/><text x="600" y="542" text-anchor="middle" class="task">验证出口</text><text x="600" y="570" text-anchor="middle" class="small">正确性 → kernel 指标 → trace 证据 → 固定 workload 的端到端结论</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="650" viewBox="0 0 1200 650" role="img" aria-labelledby="title desc">
+<title id="title">算子优化 Task0–6 学习路线</title>
+<desc id="desc">从向量加法建立输出与耗时对照，再按成本选择图编译、基础内核、矩阵注意力或运行时干预。RoPE按Task2前置选学，变长与分页解码、量化及适配器按Task3前置选学。配置与实际执行在Task4核对，Part03的接口与同权重Block是Task6主验证出口，独立综合项目为后续扩展。</desc>
+<defs><marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="10" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker>
+<style>text{font-family:"Noto Sans CJK SC",sans-serif;fill:#172033}.title{font-size:26px;font-weight:700}.head{font-size:19px;font-weight:700}.body{font-size:16px}.small{font-size:15px;fill:#475569}.line{fill:none;stroke:#475569;stroke-width:2.5;marker-end:url(#arrow)}.branch{fill:none;stroke:#475569;stroke-width:2.5;stroke-dasharray:7 5;marker-end:url(#arrow)}</style></defs>
+<rect width="1200" height="650" rx="24" fill="#f8fafc"/>
+<text x="40" y="48" class="title">图融合、内核和运行时改动的性能比较</text>
+<text x="40" y="82" class="body">实线：进入核对或复测；虚线：按问题选择。Part01 解释原理，Part02 核对模型计算语义。</text>
+<text x="40" y="108" class="small">RoPE、变长、分页、量化与适配器按前置选学；数值测试与计时入口见主表。</text>
+<rect x="40" y="300" width="200" height="100" rx="16" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+<text x="58" y="334" class="head">Task0 · 向量加法</text><text x="58" y="364" class="body">PyTorch / Triton 对照</text><text x="58" y="389" class="small">输出 / 尾块 / 耗时</text>
+<rect x="330" y="125" width="250" height="100" rx="16" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+<text x="350" y="159" class="head">Task1 · 图编译与融合</text><text x="350" y="190" class="body">捕获与复用 · 三路径对照</text><text x="350" y="215" class="small">中间读写、准备与稳态成本</text>
+<rect x="330" y="300" width="250" height="100" rx="16" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+<text x="350" y="334" class="head">Task2 · 布局与归约</text><text x="350" y="364" class="body">步长、融合与分阶段归约</text><text x="350" y="389" class="small">Part04 对照访存与线程协作</text>
+<rect x="640" y="300" width="220" height="100" rx="16" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+<text x="657" y="334" class="head">Task3 · 矩阵与注意力</text><text x="657" y="364" class="body">子块复用 · 跨块归一化</text><text x="657" y="389" class="small">Part04 对照指令与流水线</text>
+<rect x="330" y="500" width="250" height="100" rx="16" fill="#fff7ed" stroke="#ea580c" stroke-width="2"/>
+<text x="350" y="534" class="head">Task5 · 传输与提交</text><text x="350" y="564" class="body">流与事件、Graph 与显存寿命</text><text x="350" y="589" class="small">Part04 运行时对照</text>
+<rect x="960" y="300" width="200" height="100" rx="16" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+<text x="977" y="334" class="head">Task4 · 资源与调优</text><text x="977" y="364" class="body">产物身份、配对测量</text><text x="977" y="389" class="small">Part04 驻留与资源限制</text>
+<rect x="960" y="500" width="200" height="100" rx="16" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+<text x="977" y="534" class="head">Task6 · 集成与复测</text><text x="977" y="564" class="body">接口核对 / 同权重Block</text><text x="977" y="589" class="small">完整调用、采用与回退</text>
+<path d="M240 325H285V175H330" class="branch"/>
+<path d="M240 350H330" class="branch"/>
+<path d="M240 375H285V550H330" class="branch"/>
+<path d="M455 225V300" class="branch"/><text x="466" y="270" class="small">需改内核</text>
+<path d="M580 175H1080V300" class="line"/>
+<path d="M580 350H640" class="branch"/>
+<path d="M550 300V250H1000V300" class="line"/><text x="620" y="239" class="small">常用内核可直接核对与测量</text>
+<path d="M860 350H960" class="line"/>
+<path d="M580 550H900V375H960" class="line"/>
+<path d="M1060 400V500" class="line"/><text x="1073" y="453" class="small">数值与路径通过</text>
+<text x="40" y="632" class="small">数值与计时从 Task0 开始；Part04 按问题穿插，通信、状态分片与成本选型为条件扩展。</text>
 </svg>

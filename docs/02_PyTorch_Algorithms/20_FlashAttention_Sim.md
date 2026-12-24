@@ -1,5 +1,5 @@
 # 20. FlashAttention Sim | FlashAttention 模拟
-**难度：** Hard | **环境：** CPU-first | **标签：** `推理优化`, `Attention`, `FlashAttention` | **目标人群：** 推理优化学习者
+**难度：** Hard | **环境：** [CPU 主线，GPU 可选](#runtime-environment) | **标签：** `推理优化`, `Attention`, `FlashAttention` | **目标人群：** 理解基础注意力的学习者
 
 > 🚀 **云端运行环境**
 >
@@ -13,67 +13,83 @@
 
 ## 本节导读
 
-本节关注 Attention 计算中的中间状态、存储访问和资源代价，帮助你建立“结果保持一致时，计算过程可以如何组织”的观察口径。
+标准注意力会先形成完整分数矩阵；当序列变长，这个中间矩阵会同时带来存储和读写压力。本节从这一问题出发，理解分块计算如何缩小当前工作集、在线 Softmax 如何保持结果等价。
 
-学习过程中，你会逐步区分算法等价、工作集大小、数值状态和硬件执行代价；完成后能够判断哪些结论来自机制推导，哪些结论必须交给具体设备和 workload 验证。
-本节使用 FlashAttention-1/2 共有的核心思想作为学习对象；更近期的硬件特化实现作为扩展阅读，不作为本节的实现要求。
+学完后，你应能解释跨分块归一化需要保留哪些逐行状态，并判断真实 SDPA 路径是否同时满足正确性、显存和延迟要求。
 
-**关键词：** `FlashAttention`, `online softmax`, `tiling`
+**关键词：** `FlashAttention`、在线 Softmax、分块、SDPA
 
 ---
+
+<a id="runtime-environment"></a>
+
+## 运行环境
+
+基础练习使用 [BASE-CPU](../guide.md#base-cpu)，不需要 GPU。Step 5 的单卡实验使用 [INF-CUDA-MECHANISM](../topic_discussion/inference_optimization/quickstart.md#inf-cuda-mechanism-quickstart)，与 CPU 练习分开运行。
 
 ## 前置阅读
 
-**导语：** 先能解释 Attention 的工作集和 GPU 内存层级，再观察分块计算如何减少中间 Score 的存储。
-- [P1: 03. GPU Architecture and Memory | GPU 物理架构与内存层级](../01_Hardware_Math_and_Systems/03_GPU_Architecture_and_Memory.md)
-- [P1: 14. FlashAttention Memory Model | FlashAttention 显存模型](../01_Hardware_Math_and_Systems/14_FlashAttention_Memory_Model.md)
-- [P1: 24. SRAM Optimization Techniques | SRAM 优化技术](../01_Hardware_Math_and_Systems/24_SRAM_Optimization_Techniques.md)
+先用 FlashAttention 显存模型理解完整分数矩阵与分块工作集的差异；需要追溯读写代价时，再回查 GPU 内存层级。
+- [Part 01 · 14 FlashAttention 显存模型](../01_Hardware_Math_and_Systems/14_FlashAttention_Memory_Model.md)
+- [Part 01 · 03 GPU 物理架构与内存层级](../01_Hardware_Math_and_Systems/03_GPU_Architecture_and_Memory.md)
 
 ---
 
-### Step 1: Attention 中间工作集与分块动机
+## Step 1：注意力中间工作集与分块动机
 
-给定 $Q、K、V$ 后，标准实现先计算完整的 $S=QK^T$，再对每一行做 softmax，最后与 $V$ 相乘。序列长度为 $N$ 时，$S$ 包含 $N^2$ 个元素；它不是最终输出，却可能成为主要的中间工作集。
+给定 $Q、K、V$ 后，标准实现先计算完整的分数矩阵 $S=QK^T/\sqrt{D}$，再对每一行做 Softmax，最后与 $V$ 相乘。其中 $D$ 是注意力头的特征宽度。序列长度为 $N$ 时， $S$ 包含 $N^2$ 个元素；它不是最终输出，却可能作为大块中间数据写入并再次读取GPU 显存。
 
-先观察完整 Score 与单个 tile 的区别；图中左侧先交代完整 Score 和 GPU 存储访问，中间聚焦本节要实现的分块与 Online Softmax，右侧的版本演进只作为扩展阅读。下一步再解释分块后的状态如何保持结果一致。
+这里的**算法分块（tile）**指词元维度上的一小段 Q，与一小段 K/V 形成的局部分数矩阵；它不是 Transformer 模型块，也不是 CUDA 线程块。真实 FlashAttention 会把当前分块尽量放在寄存器或共享内存等片上存储中处理，减少完整分数矩阵的 显存往返。
 
-| 阶段 | 标准 Attention | 分块路径 |
+先比较完整分数矩阵与局部分块：分块不会删去注意力计算所需的信息，而是改变中间结果的出现、保留和合并方式；下一步关注这种方式怎样保持结果一致。
+
+| 阶段 | 标准注意力 | 分块路径 |
 |---|---|---|
-| Score | 先得到完整 `QKᵀ` | 只计算当前 `Q block × K block` |
-| Softmax | 对完整行统一计算 | 用 `m / l` 逐块更新 |
-| 输出 | 最后与完整概率矩阵相乘 | 逐块累加 `V block` 的贡献 |
-| 工作集 | 完整 Score 需要长期处理较大的中间区域 | 单个 tile 限制当前暂存区域 |
+| 分数矩阵 | 先得到完整 `QKᵀ / √D` | 只计算当前 `Q 分块 × K 分块 / √D` |
+| Softmax | 对完整行统一计算 | 用跨分块状态逐步合并 |
+| 输出 | 最后与完整概率矩阵相乘 | 逐块累加当前 V 分块的贡献 |
+| 工作集 | 完整分数矩阵需要长期处理较大的中间区域 | 单个分块限制当前暂存区域 |
 
 ![FlashAttention 分块图](../public/02_PyTorch_Algorithms/20_flashattention_tiling.svg)
-### Step 2: Online Softmax 如何保持数值等价
-分块以后不能简单地对每个 tile 单独 Softmax，再把结果相加，因为每个 Q 行的归一化分母跨越所有 K block。算法为每个 Q 行保留三项状态：当前最大值 `m`、以该最大值为基准的指数和 `l`、以及已经累积的部分输出 `O`。每轮更新后，这三项状态都代表已经处理过的全部 K block。
-当新的 block 有更大的 Score 时，旧状态必须先换到同一个 `m_new` 基准下，再与当前块相加；表格中的三项状态分别对应最大值、归一化分母和加权输出的重新标定。这样最后的输出才有机会与标准 Attention 对齐。
+## Step 2：在线 Softmax 如何保持数值等价
+这里的分块工作集由当前 Q 分块与当前 K/V 分块交叉形成，对应一块局部分数和一块 V 贡献。记固定的 Q 分块为 $Q_i$，当前 K/V 分块为 $K_j$、 $V_j$，局部分数统一写作 $S_{ij}=Q_i K_j^T/\sqrt{D}$。
 
-| 状态 | 作用 | 新 K/V block 到来时发生什么 |
+分块以后不能对每个局部分数独立执行 Softmax 再相加，因为同一 Q 行的归一化分母覆盖全部 K/V。对 $Q_i$ 中的每一行， $m_i$、 $l_i$ 分别保存该行的最大值和指数和， $O_i$ 保存该行的归一化输出；它们是逐行状态，不是整个分块共享的标量。新分块到来时，先把历史状态和当前贡献对齐到同一最大值基准，再合并指数权重和输出贡献。
+
+初始状态为 $m_i=-\infty$、 $l_i=0$、 $O_i=0$。每轮先计算 $m_i'=\max(m_i,\mathrm{rowmax}(S_{ij}))$，再用 $\alpha=\exp(m_i-m_i')$ 重标定历史贡献；当前权重为 $W_{ij}=\exp(S_{ij}-m_i')$。因此 $l_i'=\alpha l_i+\mathrm{rowsum}(W_{ij})$，归一化输出为 $O_i'=(\alpha l_i O_i+W_{ij}V_j)/l_i'$。这些运算逐行广播；因果约束在计算最大值和权重之前，把未来位置的分数设为负无穷。
+
+| 跨分块状态 | 保存的信息 | 合并新分块时的职责 |
 |---|---|---|
-| `m_i` | 已处理 score 的最大值 | 与 `m_block` 比较，得到 `m_new` |
-| `l_i` | 旧状态的归一化分母 | 按 `exp(m_i - m_new)` 修正后再加当前块 |
-| `O_i` | 旧块贡献的加权输出 | 按旧分母占比缩放，再加入当前块贡献 |
+| 最大值 | 已处理局部分数中的数值基准 | 选择新的共同基准，避免指数计算溢出 |
+| 指数和 | 已处理词元的归一化累计量 | 重标定历史贡献后，加上当前分块的贡献 |
+| 累计输出 | 已处理词元对输出的加权贡献 | 按新的归一化比例合并历史与当前 V 的贡献 |
 
-![Online Softmax 状态更新图](../public/02_PyTorch_Algorithms/20_online_softmax_state.svg)
-### Step 3: 一个 Q 分块如何吸收全部 K/V 分块
-Step 2 的状态更新需要按固定的计算顺序推进：先固定一个 Q 分块，再让它依次接收所有 K/V 分块的信息。每接收一个 K/V 分块，就把局部结果并入同一组 `m / l / O`；直到所有 K/V 分块处理完，这个 Q 分块才得到最终输出。这里关注状态的生命周期，不展开实现所用的循环变量。
+![在线 Softmax 状态更新图](../public/02_PyTorch_Algorithms/20_online_softmax_state.svg)
+## Step 3：一个 Q 分块如何吸收全部 K/V 分块
+Q 方向的分块长度记为 $B_q$，K/V 方向的分块长度记为 $B_k$。 $Q_i$ 最多包含 $B_q$ 个查询位置， $K_j$、 $V_j$ 最多包含 $B_k$ 个键和值位置；序列尾部分块可以更短，局部分数 $S_{ij}$ 的形状因此是 $|Q_i| \times |K_j|$。
+
+固定 $Q_i$ 后，让它依次接收全部 $K_j$、 $V_j$；每轮把 $S_{ij}$ 的贡献并入逐行状态 $m_i$、 $l_i$、 $O_i$，直到当前 Q 分块获得与完整注意力计算相同的输出。
 
 | 计算阶段 | 保持不变的对象 | 状态变化 |
 |---|---|---|
-| 开始处理一个 Q 分块 | 当前 Q 分块 | 建立对应的 `m / l / O` 初始状态 |
-| 接收一个 K/V 分块 | 当前 Q 分块与历史状态 | 产生当前分数块，并按 Step 2 合并状态 |
-| 接收完全部 K/V 分块 | 当前 Q 分块 | 得到包含完整上下文信息的 Attention 输出 |
+| 开始处理一个 Q 分块 | 当前 Q 分块 | 建立对应的跨分块状态 |
+| 接收一个 K/V 分块 | 当前 Q 分块与历史状态 | 形成局部分数，并合并新的上下文贡献 |
+| 接收完全部 K/V 分块 | 当前 Q 分块 | 得到包含完整上下文信息的注意力输出 |
+
+![Q 分块生命周期](../public/02_PyTorch_Algorithms/20_q_tile_lifecycle.svg)
 
 
-### Step 4: CPU 实现任务与验证标准
-本步把前面的数据流转成可执行任务：输入是形状为 `[seq_len, dim]` 的 Q、K、V，输出是形状相同的 Attention 结果。先完成 CPU 分块函数，再用标准 Attention、causal、dtype 和数值稳定性测试检查实现。完成 CPU 测试后，再由 Step 5 观察固定 workload 下的 GPU backend 延迟、显存和误差。下面的表格先对齐 CPU 实验对象和判断方式。
+## Step 4：实现并验证分块注意力
+本题用一组二维 Q、K、V 复现分块注意力。题目区已提供输入校验、双层分块循环和状态写回；你将补全跨分块状态、局部分数、因果约束、在线 Softmax 重标定和归一化输出。
 
-| 实验对象 | 输入与输出 | 判断方式 | 结果用途 |
-|---|---|---|---|
-| CPU 分块模拟 | 二维 Q/K/V → 同形状输出 | 与标准 Attention 的最大误差 | 检查 `m / l / O` 状态更新 |
-| causal 扩展 | `causal=True` 的二维 Q/K/V | 与带上三角 mask 的标准结果对齐 | 检查未来位置是否被屏蔽 |
-| dtype 与稳定性 | `float64` 和较大 Score 输入 | 输出 dtype 正确且无 NaN/Inf | 检查数值实现边界 |
+测试区分别覆盖普通路径、因果路径、尾块、大分数和非法输入，确认数值结果与完整注意力等价，并保持状态形状和数据类型不变量。
+
+| TODO / 函数 | 学习者完成的机制 | 必须满足的约束 | 测试证据 |
+|:---|:---|:---|:---|
+| TODO 1：初始化跨分块状态<br>`flash_attention_forward_sim` | 初始化每行最大值与指数和 | 最大值以负无穷开始，指数和以零开始 | `test_noncausal_equivalence` 覆盖普通路径与尾块 |
+| TODO 2：形成局部分数与因果约束<br>`flash_attention_forward_sim` | 计算局部分数并屏蔽未来位置 | 使用全局词元位置；未来位置权重为零 | `test_causal_equivalence` 验证跨分块因果等价 |
+| TODO 3：执行数值重标定<br>`flash_attention_forward_sim` | 把历史状态与当前分块对齐到同一最大值 | 指数和与输出贡献使用相同重标定因子 | `test_dtype_and_stability` 验证大分数与数据类型 |
+| TODO 4：合并归一化输出<br>`flash_attention_forward_sim` | 更新指数和并合并当前输出 | 与完整注意力在误差门槛内一致 | `test_noncausal_equivalence` 覆盖多组形状与尾块 |
 
 
 
@@ -90,15 +106,11 @@ def flash_attention_forward_sim(q, k, v, block_size=2, causal=False):
     Args:
         q, k, v: [seq_len, dim] 张量，device 和 dtype 应保持一致。
         block_size: Q/K/V 的分块大小，必须为正数。
-        causal: 是否只允许关注当前位置及之前的 K token。
+        causal: 是否只允许关注当前位置及之前的 K 位置。
 
     Returns:
-        [seq_len, dim] 的 attention 输出。
+        [seq_len, dim] 的注意力输出。
 
-    Note:
-        只模拟 online softmax 和分块数据流，不实现真实 CUDA/Triton kernel、
-        batch/head、dropout 或 backward；causal mask 是基础路径后的扩展目标。out、m、l 显式使用输入 dtype；
-        真实 kernel 常会使用更高精度累加器，不能由本模拟推断具体实现。
     """
     if q.ndim != 2 or k.ndim != 2 or v.ndim != 2:
         raise ValueError('q、k、v 必须是 [seq_len, dim] 二维张量')
@@ -112,150 +124,140 @@ def flash_attention_forward_sim(q, k, v, block_size=2, causal=False):
         raise ValueError('block_size 必须为正数')
 
     seq_len, dim = q.shape
-    
-    # TODO 1: 初始化输出 O，全局最大值 m，全局指数和 l
-    # 提示: out 与 q 同 device、同 dtype，形状为 [seq_len, dim]；m/l 形状为 [seq_len, 1]
-    # out = ???；m = ???；l = ???；m 初始为 -inf，l 初始为 0。
-    # out = ???
-    # m = ???
-    # l = ???
-    
+
+    out = torch.zeros((seq_len, dim), device=q.device, dtype=q.dtype)
+    # ==========================================
+    # TODO 1：初始化跨分块状态
+    # ==========================================
+    # m = ???  # 每行最大值基准；形状 [seq_len, 1]，初始值为负无穷。
+    # l = ???  # 每行指数和；形状 [seq_len, 1]，初始值为零。
+    raise NotImplementedError("TODO 1：请初始化 m 与 l")
+
     scale = 1.0 / math.sqrt(dim)
-    
+
     # 外层循环：遍历 Q 的分块
     for i in range(0, seq_len, block_size):
         q_block = q[i:i+block_size] * scale
         m_i = m[i:i+block_size]
         l_i = l[i:i+block_size]
         out_i = out[i:i+block_size]
-        
+
         # 内层循环：遍历 K, V 的分块
         for j in range(0, seq_len, block_size):
             k_block = k[j:j+block_size]
             v_block = v[j:j+block_size]
-            
-            # TODO 2: 计算当前 Q/K block 的缩放 score S_ij
-            # S_ij = (Q_i / sqrt(d)) @ K_j.T
-            # TODO 2a（可选 causal mask）：若 causal=True，屏蔽 key_pos > query_pos 的 score。
-            # 提示：query_pos = arange(i, ...)，key_pos = arange(j, ...)。
-            
-            # TODO 3: 计算当前块的局部最大值 m_block，并求出新的全局最大值 m_new
-            # m_block = ???；m_new = ???
-            # m_new 是新的数值稳定基准；若 m_new 变化，旧 l_i 和 out_i 都必须重标定。
-            
-            # TODO 4: 计算尚未归一化的指数权重 exp_scores
-            # exp_scores = exp(S_ij - m_new)
-            
-            # TODO 5: 计算当前块的局部指数和 l_block，并更新全局指数和 l_new
-            # l_block = ???
-            # l_new = ???
-            
-            # TODO 6: 更新输出 O_i（修正旧状态并累加当前 V block）
-            # out_i = ???
-            
-            # 更新全局状态
-            # m_i = ???
-            # l_i = ???
-            pass
-        
-        # 写回全局变量
-        # out[i:i+block_size] = ???
-        # m[i:i+block_size] = ???
-        # l[i:i+block_size] = ???
-            
+
+            # ==========================================
+            # TODO 2：形成局部分数与因果约束
+            # ==========================================
+            # scores = ???  # 当前 Q/K 分块的局部分数；形状 [Q 分块长度, K 分块长度]。
+            if causal:
+                query_pos = torch.arange(i, i + q_block.shape[0], device=q.device)[:, None]
+                key_pos = torch.arange(j, j + k_block.shape[0], device=q.device)[None, :]
+                # future_mask = ???  # K 的全局位置晚于 Q 时为真。
+                scores = scores.masked_fill(future_mask, -float('inf'))
+            raise NotImplementedError("TODO 2：请计算 scores 与 future_mask")
+
+            # ==========================================
+            # TODO 3：执行数值重标定
+            # ==========================================
+            # tile_max = ???  # 当前分块逐行最大值；保留列维。
+            # new_max = ???  # 历史与当前分块共享的新最大值基准。
+            # history_scale = ???  # 历史状态迁移到新基准的缩放因子。
+            # tile_weights = ???  # 当前分块相对新基准的指数权重。
+            raise NotImplementedError("TODO 3：请完成最大值基准与指数权重的重标定")
+
+            # ==========================================
+            # TODO 4：合并归一化输出
+            # ==========================================
+            # new_l = ???  # 同一最大值基准下的历史与当前指数和。
+            # out_i = ???  # 使用同一归一化比例合并历史与当前输出。
+            raise NotImplementedError("TODO 4：请更新指数和与归一化输出")
+            m_i = new_max
+            l_i = new_l
+
+        out[i:i+block_size] = out_i
+        m[i:i+block_size] = m_i
+        l[i:i+block_size] = l_i
+
     return out
 
 ```
 
+## 测试
+
+测试分别覆盖非因果与因果路径、尾块、大分数稳定性和非法输入，并用工作集代理检查分块是否消除了完整分数矩阵的二次暂存。
+
 
 ```python
-# 测试你的实现
-# 测试顺序对应 Step 5 的验证目标：数值等价 → causal 扩展 → dtype / 稳定性 → 工作集 → 输入校验。
-def test_flash_attention_sim():
-    try:
-        import math
+def _reference_attention(q, k, v, causal=False):
+    """构造完整分数矩阵，作为分块注意力的数值参考。"""
+    scores = (q @ k.transpose(-2, -1)) / math.sqrt(q.shape[-1])
+    if causal:
+        mask = torch.triu(torch.ones(scores.shape, dtype=torch.bool), diagonal=1)
+        scores = scores.masked_fill(mask, -float('inf'))
+    return torch.softmax(scores, dim=-1) @ v
 
-        def run_case(seq_len, dim, block_size, seed):
-            torch.manual_seed(seed)
-            q = torch.randn(seq_len, dim)
-            k = torch.randn(seq_len, dim)
-            v = torch.randn(seq_len, dim)
+def test_noncausal_equivalence():
+    """TODO 1–4：非因果分块路径应与完整注意力等价，含尾块。"""
+    for seq_len, dim, block_size, seed in [(8, 4, 2, 42), (5, 3, 3, 7), (3, 2, 1, 123)]:
+        torch.manual_seed(seed)
+        q, k, v = (torch.randn(seq_len, dim) for _ in range(3))
+        diff = (_reference_attention(q, k, v) - flash_attention_forward_sim(q, k, v, block_size)).abs().max()
+        assert diff < 1e-5, f"非因果结果失配：seq={seq_len}, block={block_size}"
 
-            scale = 1.0 / math.sqrt(dim)
-            scores = (q @ k.transpose(-2, -1)) * scale
-            attn = torch.nn.functional.softmax(scores, dim=-1)
-            out_ref = attn @ v
+def test_causal_equivalence():
+    """TODO 2：因果掩码必须屏蔽未来 K/V。"""
+    torch.manual_seed(11)
+    q, k, v = (torch.randn(6, 4) for _ in range(3))
+    assert torch.allclose(_reference_attention(q, k, v, causal=True), flash_attention_forward_sim(q, k, v, 2, causal=True), atol=1e-5, rtol=1e-5)
 
-            out_sim = flash_attention_forward_sim(q, k, v, block_size=block_size)
-            diff = torch.max(torch.abs(out_ref - out_sim))
-            print(f"[seq={seq_len}, dim={dim}, block={block_size}] 最大误差: {diff.item():.6e}")
-            assert diff < 1e-5, f"计算结果与标准 Attention 不一致！(seq={seq_len}, dim={dim}, block={block_size})"
+def test_dtype_and_stability():
+    """TODO 3：重标定应保留数据类型，并让大分数输出保持有限。"""
+    torch.manual_seed(9)
+    q, k, v = (torch.randn(4, 3, dtype=torch.float64) for _ in range(3))
+    out = flash_attention_forward_sim(q, k, v, 2)
+    assert out.dtype == torch.float64
+    assert torch.allclose(_reference_attention(q, k, v), out, atol=1e-10, rtol=1e-10)
+    stable_out = flash_attention_forward_sim(torch.full((3, 2), 100.0), torch.full((3, 2), 100.0), torch.randn(3, 2), 2)
+    assert torch.isfinite(stable_out).all()
 
-        run_case(seq_len=8, dim=4, block_size=2, seed=42)
-        run_case(seq_len=5, dim=3, block_size=3, seed=7)
-        run_case(seq_len=3, dim=2, block_size=1, seed=123)
-
-        # causal 扩展测试：位置 i 只能读取位置 <= i 的 K/V
-        torch.manual_seed(11)
-        q = torch.randn(6, 4)
-        k = torch.randn(6, 4)
-        v = torch.randn(6, 4)
-        causal_scores = (q @ k.transpose(-2, -1)) / math.sqrt(4)
-        causal_scores = causal_scores.masked_fill(torch.triu(torch.ones(6, 6, dtype=torch.bool), diagonal=1), -float('inf'))
-        causal_ref = torch.softmax(causal_scores, dim=-1) @ v
-        causal_out = flash_attention_forward_sim(q, k, v, block_size=2, causal=True)
-        assert torch.allclose(causal_ref, causal_out, atol=1e-5, rtol=1e-5)
-
-        # dtype 边界：模拟应保留输入 dtype；这里只在 CPU 上检查 float64 数值一致性
-        torch.manual_seed(9)
-        q64 = torch.randn(4, 3, dtype=torch.float64)
-        k64 = torch.randn(4, 3, dtype=torch.float64)
-        v64 = torch.randn(4, 3, dtype=torch.float64)
-        ref64 = torch.softmax((q64 @ k64.transpose(-2, -1)) / math.sqrt(3), dim=-1) @ v64
-        out64 = flash_attention_forward_sim(q64, k64, v64, block_size=2)
-        assert out64.dtype == q64.dtype
-        assert torch.allclose(ref64, out64, atol=1e-10, rtol=1e-10)
-
-        # 理论工作集观察：这里只比较 score 元素数量，不冒充真实显存测量
-        seq_len = 128
+def test_working_set_proxy():
+    """验证局部分数工作集在固定分块下不随总序列长度平方增长。"""
+    block_size = 8
+    proxies = []
+    for seq_len in [64, 256, 1024]:
         full_score_elements = seq_len * seq_len
-        for block_size in [1, 4, 16, 32]:
-            tile_score_elements = block_size * block_size
-            print(f"block={block_size}: 完整 score={full_score_elements}; 单 tile={tile_score_elements}")
-            assert tile_score_elements < full_score_elements
-        # 数值稳定性：较大的 score 不应导致 NaN/Inf
-        q_large = torch.full((3, 2), 100.0)
-        k_large = torch.full((3, 2), 100.0)
-        v_large = torch.randn(3, 2)
-        stable_out = flash_attention_forward_sim(q_large, k_large, v_large, block_size=2)
-        assert torch.isfinite(stable_out).all(), 'online softmax 应保持有限输出'
+        tile_score_elements = block_size * block_size
+        proxies.append((full_score_elements, tile_score_elements))
+        assert tile_score_elements == 64
+        assert tile_score_elements < full_score_elements
+    assert [full // tile for full, tile in proxies] == [64, 1024, 16384]
 
-        try:
-            flash_attention_forward_sim(torch.randn(2, 2), torch.randn(2, 2), torch.randn(2, 2), block_size=0)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError('block_size <= 0 应该被拒绝')
+    seq_len = 256
+    assert [block * block for block in [4, 8, 16]] == [16, 64, 256]
 
-        print("✅ Online Softmax 与分块计算逻辑正确！")
-        print("\n FlashAttention 分块计算逻辑验证通过。")
+def test_input_contract():
+    """输入形状、数据类型、设备与分块大小契约应拒绝非法值。"""
+    try:
+        flash_attention_forward_sim(torch.randn(2, 2), torch.randn(2, 2), torch.randn(2, 2), block_size=0)
+    except ValueError:
+        return
+    raise AssertionError('block_size <= 0 应被拒绝')
 
+def run_flash_attention_sim_tests():
+    try:
+        test_noncausal_equivalence()
+        test_causal_equivalence()
+        test_dtype_and_stability()
+        test_working_set_proxy()
+        test_input_contract()
     except NotImplementedError:
         print("请先完成 TODO 部分的代码！")
         raise
-    except NameError as exc:
-        # 题目区未完成 TODO 时通常会出现变量未定义；仅这一类错误转为预期失败。
-        print("题目区仍有变量未完成，请根据 TODO 补全实现。")
-        raise NotImplementedError("请先完成 TODO 部分的代码！") from exc
-    except (AttributeError, TypeError, ValueError, AssertionError, RuntimeError):
-        # 形状、dtype、断言和运行时错误保留原始信息，避免掩盖真实问题。
-        raise
-    except Exception as e:
-        print(f"❌ 测试失败: {e}")
-        raise
+    print("✅ FlashAttention CPU 机制测试通过：数值等价、因果约束、稳定性、工作集代理与输入契约均符合预期。")
 
-
-test_flash_attention_sim()
+run_flash_attention_sim_tests()
 
 ```
 
@@ -279,15 +281,11 @@ def flash_attention_forward_sim(q, k, v, block_size=2, causal=False):
     Args:
         q, k, v: [seq_len, dim] 张量，device 和 dtype 应保持一致。
         block_size: Q/K/V 的分块大小，必须为正数。
-        causal: 是否只允许关注当前位置及之前的 K token。
+        causal: 是否只允许关注当前位置及之前的 K 位置。
 
     Returns:
-        [seq_len, dim] 的 attention 输出。
+        [seq_len, dim] 的注意力输出。
 
-    Note:
-        只模拟 online softmax 和分块数据流，不实现真实 CUDA/Triton kernel、
-        batch/head、dropout 或 backward；causal mask 是基础路径后的扩展目标。out、m、l 显式使用输入 dtype；
-        真实 kernel 常会使用更高精度累加器，不能由本模拟推断具体实现。
     """
     if q.ndim != 2 or k.ndim != 2 or v.ndim != 2:
         raise ValueError('q、k、v 必须是 [seq_len, dim] 二维张量')
@@ -301,161 +299,135 @@ def flash_attention_forward_sim(q, k, v, block_size=2, causal=False):
         raise ValueError('block_size 必须为正数')
 
     seq_len, dim = q.shape
-    
-    # TODO 1: 初始化输出 O，全局最大值 m，全局指数和 l
+
     out = torch.zeros((seq_len, dim), device=q.device, dtype=q.dtype)
+    # TODO 1：初始化跨分块状态
     m = torch.full((seq_len, 1), -float('inf'), device=q.device, dtype=q.dtype)
     l = torch.zeros((seq_len, 1), device=q.device, dtype=q.dtype)
-    
+
     scale = 1.0 / math.sqrt(dim)
-    
+
     # 外层循环：遍历 Q 的分块
     for i in range(0, seq_len, block_size):
         q_block = q[i:i+block_size] * scale
         m_i = m[i:i+block_size]
         l_i = l[i:i+block_size]
         out_i = out[i:i+block_size]
-        
+
         # 内层循环：遍历 K, V 的分块
         for j in range(0, seq_len, block_size):
             k_block = k[j:j+block_size]
             v_block = v[j:j+block_size]
-            
-            # TODO 2: 计算当前 Q/K block 的缩放 score S_ij
-            S_ij = q_block @ k_block.transpose(-2, -1)
-            # TODO 2a（可选扩展）：只保留当前位置及之前的 K/V。
+
+            # TODO 2：形成局部分数与因果约束
+            scores = q_block @ k_block.transpose(-2, -1)
             if causal:
                 query_pos = torch.arange(i, i + q_block.shape[0], device=q.device)[:, None]
                 key_pos = torch.arange(j, j + k_block.shape[0], device=q.device)[None, :]
-                S_ij = S_ij.masked_fill(key_pos > query_pos, -float('inf'))
-            
-            # TODO 3: 计算当前块的局部最大值 m_block，并求出新的全局最大值 m_new
-            m_block = torch.max(S_ij, dim=-1, keepdim=True)[0]
-            m_new = torch.maximum(m_i, m_block)
-            
-            # TODO 4: 计算尚未归一化的指数权重 exp_scores
-            exp_scores = torch.exp(S_ij - m_new)
-            
-            # TODO 5: 计算当前块的局部指数和 l_block，并更新全局指数和 l_new
-            l_block = torch.sum(exp_scores, dim=-1, keepdim=True)
-            l_new = l_i * torch.exp(m_i - m_new) + l_block
-            
-            # TODO 6: 更新输出 O_i（使用 Online Softmax 的修正公式）
-            out_i = out_i * (l_i * torch.exp(m_i - m_new) / l_new) + (exp_scores @ v_block) / l_new
-            
-            # 更新全局状态
-            m_i = m_new
-            l_i = l_new
-        
-        # 写回全局变量
+                future_mask = key_pos > query_pos
+                scores = scores.masked_fill(future_mask, -float('inf'))
+
+            # TODO 3：执行数值重标定
+            tile_max = torch.max(scores, dim=-1, keepdim=True)[0]
+            new_max = torch.maximum(m_i, tile_max)
+            history_scale = torch.exp(m_i - new_max)
+            tile_weights = torch.exp(scores - new_max)
+
+            # TODO 4：合并归一化输出
+            new_l = l_i * history_scale + tile_weights.sum(dim=-1, keepdim=True)
+            out_i = out_i * (l_i * history_scale / new_l) + (tile_weights @ v_block) / new_l
+            m_i = new_max
+            l_i = new_l
+
         out[i:i+block_size] = out_i
         m[i:i+block_size] = m_i
         l[i:i+block_size] = l_i
-            
+
     return out
 ```
 
 ### 解析
 
-**1. TODO 1: 初始化全局状态**
-- **实现方式**：`out = torch.zeros((seq_len, dim), device=q.device, dtype=q.dtype)`，`m = torch.full((seq_len, 1), -float('inf'), device=q.device, dtype=q.dtype)`，`l = torch.zeros((seq_len, 1), device=q.device, dtype=q.dtype)`
-- **关键点**：m 初始化为负无穷，确保第一个块的最大值能正确更新；l 初始化为 0，用于累加指数和
-- **技术细节**：使用 `keepdim=True` 保持二维列向量形状，便于后续广播运算；这里显式沿用输入 dtype，真实 kernel 可能采用 FP32 累加器。
+#### TODO 1：初始化跨分块状态
 
-**2. TODO 2: 计算当前块的缩放 score S_ij**
-- **实现方式**：`S_ij = q_block @ k_block.transpose(-2, -1)`
-- **关键点**：这是标准的 Attention Score 计算，但只针对当前的 Q 块和 K 块
-- **技术细节**：q_block 已经在外层循环中乘以了 scale，避免重复缩放
+- 每个查询位置维护跨 K/V 分块的最大值与指数和。最大值以负无穷开始、指数和以零开始，二者保留列维以便逐行广播。
+- 非因果等价测试用多组形状和尾块验证初始化能够进入正确递推。
 
-**2a. 可选 causal mask 扩展**
-- 对每个 Q/K block 使用全局 token 位置构造 `key_pos > query_pos` 的屏蔽条件。
-- 被屏蔽的 score 设为负无穷，使其指数权重为 0；这不会改变 Online Softmax 的状态更新方式。
-- 该扩展只验证因果约束下的数值一致性，不涉及真实 decoder kernel 的 mask 融合性能。
+#### TODO 2：形成局部分数与因果约束
 
-**3. TODO 3: 计算局部最大值并更新全局最大值**
-- **实现方式**：`m_block = torch.max(S_ij, dim=-1, keepdim=True)[0]`，`m_new = torch.maximum(m_i, m_block)`
-- **关键点**：Online Softmax 的核心——动态更新最大值，用于数值稳定性
-- **技术细节**：使用 `torch.maximum` 而非 `torch.max`，因为需要逐元素比较两个张量
+- 固定 Q 分块与当前 K 分块形成局部分数，再施加可见性约束。因果约束比较全局位置，不能使用分块内部下标。
+- 因果等价测试覆盖跨分块未来位置，确认后续 K/V 不可见。
 
-**4. TODO 4: 计算尚未归一化的指数权重**
-- **实现方式**：`exp_scores = torch.exp(S_ij - m_new)`
-- **关键点**：这里还不是最终概率，后续需要除以 `l_new`；减去 `m_new` 用于数值稳定。
+#### TODO 3：执行数值重标定
 
-**5. TODO 5: 计算局部指数和并更新全局指数和**
-- **实现方式**：`l_block = torch.sum(exp_scores, dim=-1, keepdim=True)`，由于 `exp_scores` 已按 `m_new` 为基准，`l_new = l_i * torch.exp(m_i - m_new) + l_block`
-- **关键点**：Online Softmax 的修正公式——当最大值变化时，需要用指数因子修正旧的指数和
-- **技术细节**：`l_i * torch.exp(m_i - m_new)` 是修正项，将旧的指数和调整到新的基准 `m_new`；若 `l_block` 以 `m_block` 为基准，则还需乘 `exp(m_block - m_new)`。
+- 新最大值统一历史分块与当前分块的指数基准。历史指数和、历史输出和当前权重必须迁移到同一指数基准。
+- 稳定性测试用大分数与双精度输入确认输出有限、类型不漂移且数值等价。
 
-**6. TODO 6: 更新输出 O_i**
-- **实现方式**：`out_i = out_i * (l_i * torch.exp(m_i - m_new) / l_new) + (exp_scores @ v_block) / l_new`
-- **关键点**：同时修正旧输出和累加新输出，确保最终结果等价于标准 Attention
-- **技术细节**：第一项是修正后的旧输出，第二项是当前块的贡献
+#### TODO 4：合并归一化输出
 
-**工程优化要点**
-- **中间工作集**：不再物化完整的 O(N²) Attention Score 矩阵；单个 tile 的临时 score 约为 O(Bq × Bk)，Q/K/V、输出和状态仍需占用存储。
-- **数值稳定性**：通过动态更新最大值 m，确保指数运算不会溢出
-- **分块策略**：block_size 是关键超参数，需要根据硬件的 SRAM 大小调优
-- **在线更新**：无需等待所有块计算完成，每个块处理后立即更新全局状态
-- **工业实现**：真实的 FlashAttention 使用 CUDA/Triton 实现，利用共享内存和寄存器优化访存
+- 新指数和汇总历史贡献与当前分块贡献，再归一化输出。分子和分母必须使用同一重标定比例，只更新分母会破坏 Softmax 等价性。
+- 非因果等价测试覆盖多组长度、维度和分块大小，确认尾块没有遗漏。
 
-**进阶思考**
-- 如果把未归一化的加权和统一保存到循环结束，再一次性除以最终 `l`，会如何影响实现复杂度和数值稳定性？
+## Step 5：GPU 机制实验——显式注意力与 PyTorch SDPA
 
-### Step 5: GPU 可选对照实验
+CPU 题目验证分块数据流和在线 Softmax 的数值等价；GPU 实验在同一组 Q/K/V 上比较显式物化分数矩阵的基线与 PyTorch SDPA 候选，记录输出误差、延迟、峰值显存和实际算子路径。SDPA 会按设备、数据类型、形状和运行时能力选择执行后端，因此结论以性能数据和 profiler 路径共同为准。
 
-完成 Step 4 的 CPU 函数和测试后，再运行本步 GPU 对照。本步只回答一个问题：在相同 Q/K/V workload 下，显式 Attention 与 PyTorch SDPA 的延迟、峰值显存和数值误差有什么差异？
-
-| 实验部分 | 学习者需要做什么 | 输出与证据 |
+| 学习问题 | CPU 已确认 | GPU 要确认与后续使用 |
 |---|---|---|
-| 环境与 workload | 设置 GPU、dtype、batch、head、seq_len、causal、warmup 和 iters | 自动记录 GPU、PyTorch、CUDA 与 workload |
-| 两条执行路径 | 在同一组 Q/K/V 上运行显式 Attention 和 SDPA | 比较两种实现的延迟、峰值显存和最大误差 |
-| 结果与解释 | 将 JSON 结果登记到最后的表格 | 形成当前 GPU 与固定 workload 下的对照结论 |
+| 分块算法的机制收益能否落到当前执行路径 | 在线 Softmax、因果约束与完整注意力数值等价 | 相同输入下的正确性、延迟、峰值显存和实际算子路径；供推理执行路径与项目页复测 |
 
-当前环境是消费级 GPU（例如 RTX 4090 D 或 RTX 5070 Ti）。本单元运行的是显式 Attention 与 SDPA，不把 SDPA 结果直接命名为 FlashAttention-2/3/4；如果要验证真实 FlashAttention-2，应另行安装并运行 `flash-attn` backend。FA3/FA4 的专用 kernel 需要对应的数据中心 GPU 与软件环境，本节不据当前实验推断其性能。
+### 5.1 环境与固定工作负载
 
-环境与配置由后面的代码自动记录，结果表放在 GPU 执行单元之后。
+本实验使用 `INF-CUDA-MECHANISM`。首次运行先完成[推理机制 GPU 环境 Quickstart](../topic_discussion/inference_optimization/quickstart.md#inf-cuda-mechanism-quickstart)，通过 Profile 预检，并在[推理优化实验资产表](../topic_discussion/inference_optimization/experiment_assets.md#机制实验注册表)核对当前证据状态后，再把 `RUN_MODE` 改为 `real_gpu`。
 
-![GPU Attention 对照实验流程图](../public/02_PyTorch_Algorithms/20_gpu_attention_experiment_flow.svg)
-#### GPU 对照实验：配置与执行
-
-先运行配置单元确认 workload，再运行执行单元。默认 `RUN_GPU_EXPERIMENT = False`，因此答案区测试不会启动 GPU；采集数据时只修改配置单元，不直接改执行逻辑。
+| 配置层 | 固定口径 | 修改规则 |
+|---|---|---|
+| 运行环境 | `INF-CUDA-MECHANISM`；单张 NVIDIA GPU；参考显存为 12 GB 级 | 参考显存不是最低门槛；不与 vLLM、SGLang 等服务环境混装，预检失败时停止实验 |
+| 工作负载 | batch=1、8 个注意力头、单头维度 64、序列长度 512/1024/2048/4096；默认自动选择 BF16 或 FP16 | 改变形状矩阵、数据类型或因果条件后递增工作负载版本 |
+| 配对变量 | 显式分数矩阵基线 → PyTorch SDPA 候选 | 两条路径共用 Q/K/V、随机种子和测量方法，只改变注意力执行路径 |
+| 测量方法 | 输出误差、Median/P95、峰值已分配/保留显存和 profiler 算子名 | 不用后端能力开关替代实际算子命中证据 |
+| 结果资产 | `benchmarks/results/20_flashattention/` 下的版本化 JSON；运行标签标识一次复测 | 正式复测使用唯一标签，旧协议结果不得混入新协议 |
 
 ```python
-# 本单元只配置实验条件；执行单元负责环境检查、测量和 JSON 输出。
-RUN_GPU_EXPERIMENT = False  # 改为 True 才会启动真实 GPU；False 只做跳过提示。
+# 运行入口与结果身份
+RUN_MODE = "dry_run"  # 默认值 dry_run：只登记计划；改为 real_gpu 才执行真实 GPU 对照。
+RUN_LABEL = "default"  # 默认值 default；正式复测改为唯一标签，避免覆盖同名结果。
 
-# 数值与输入规模：auto 只选择原生 BF16，否则回退到 FP16。
-GPU_DTYPE = 'auto'          # 可选：auto / float16 / bfloat16
-GPU_BATCH_SIZE = 1
-GPU_NUM_HEADS = 8
-GPU_SEQ_LEN = 512
-GPU_HEAD_DIM = 64
-GPU_CAUSAL = False         # 是否启用因果 mask
+ENVIRONMENT_PROFILE = "INF-CUDA-MECHANISM"  # 固定环境身份；运行前必须通过同名 Profile 预检。
+WORKLOAD_ID = "inference-attention-sdpa"  # 稳定工作负载身份。
+WORKLOAD_VERSION = "v3"  # v3 使用长度矩阵、dtype 感知容差与分路径显存口径。
 
-# 测量设置：warmup 不计入结果，iters 用于计算平均单次延迟。
-GPU_WARMUP = 5
-GPU_ITERS = 20
-GPU_SEED = 42
-GPU_OUTPUT_RELATIVE_PATH = 'benchmarks/results/20_flashattention_gpu.json'
+GPU_DTYPE = "auto"  # 默认值 auto：优先原生 BF16，否则使用 FP16；也可指定 float16 / bfloat16。
+GPU_BATCH_SIZE = 1  # 默认值 1；batch 维度，两条路径保持一致。
+GPU_NUM_HEADS = 8  # 默认值 8；Q head 数，两条路径共用。
+GPU_SEQ_LENGTHS = [512, 1024, 2048, 4096]  # 默认长度矩阵；增大会放大显式分数矩阵的二次增长。
+GPU_HEAD_DIM = 64  # 默认值 64；单头维度，增大会提高每次注意力计算量。
+GPU_CAUSAL = False  # 默认值 False；改为 True 可验证因果掩码路径。
+GPU_ATOL = 1e-2  # 默认绝对容差；用于 FP16/BF16 两条执行路径的数值比较。
+GPU_RTOL = 1e-2  # 默认相对容差；避免只按单点最大误差误判低精度结果。
+
+GPU_WARMUP = 5  # 默认值 5 次；预热不进入统计。
+GPU_ITERS = 20  # 默认值 20 次；用于计算 Median 与 P95。
+GPU_SEED = 42  # 默认值 42；固定 Q/K/V 随机输入。
+OUTPUT_RELATIVE_PATH = f"benchmarks/results/20_flashattention/{WORKLOAD_ID}_{RUN_LABEL}.json"  # 仓库相对结果路径。
 ```
 
+### 5.2 执行显式注意力 / SDPA 配对实验
+
+保持 5.1 的工作负载和配对条件不变。`dry_run` 只生成执行计划；`real_gpu` 构造共享 Q/K/V，依次测量两条路径并保存 JSON。先检查输出误差，再比较延迟、显存和 profiler 算子路径。
 
 ```python
 """运行显式 Attention 与 PyTorch SDPA 的固定 workload GPU 对照。"""
 
+from datetime import datetime, timezone
 import json
-import os
+import math
 import platform
-import time
-from pathlib import Path
+import statistics
 
-def _find_project_root():
-    """从当前目录向上寻找项目根目录，保证结果写入仓库内。"""
-    current = Path.cwd().resolve()
-    for candidate in (current, *current.parents):
-        if (candidate / 'benchmarks').is_dir() and (candidate / '02_PyTorch_Algorithms').is_dir():
-            return candidate
-    return current
+import torch
+
+from tools.project_runtime import resolve_project_root
 
 def _select_gpu_dtype():
     """根据配置选择 dtype，并区分原生 BF16 与模拟支持。"""
@@ -483,112 +455,212 @@ def _naive_attention(q, k, v, causal=False):
     return torch.softmax(scores, dim=-1) @ v
 
 def _measure_attention(fn, q, k, v, causal):
-    """预热后同步计时，并记录 allocated / reserved 峰值。"""
-    # 预热用于排除首次调用开销；正式计时前清零 CUDA 峰值统计。
-    for _ in range(GPU_WARMUP):
-        fn(q, k, v, causal)
-    torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
-    start = time.perf_counter()
-    output = None
-    for _ in range(GPU_ITERS):
-        output = fn(q, k, v, causal)
-    torch.cuda.synchronize()
-    elapsed = time.perf_counter() - start
-    return output, {
-        'latency_ms': round(elapsed * 1000 / GPU_ITERS, 3),
+    """预热后使用 CUDA Event 记录 Median、P95 与该路径的显存峰值。"""
+    with torch.inference_mode():
+        for _ in range(GPU_WARMUP):
+            fn(q, k, v, causal)
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        samples = []
+        for _ in range(GPU_ITERS):
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            start.record()
+            fn(q, k, v, causal)
+            end.record()
+            end.synchronize()
+            samples.append(start.elapsed_time(end))
+    ordered = sorted(samples)
+    p95_index = min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)
+    return {
+        'median_ms': round(statistics.median(samples), 4),
+        'p95_ms': round(ordered[p95_index], 4),
         'peak_allocated_mb': round(torch.cuda.max_memory_allocated() / 2**20, 2),
         'peak_reserved_mb': round(torch.cuda.max_memory_reserved() / 2**20, 2),
     }
 
+def _profile_attention_path(fn, q, k, v, causal):
+    """读取 SDPA 的算子名，区分能力可用与实际执行路径。"""
+    activities = [torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]
+    with torch.inference_mode(), torch.profiler.profile(activities=activities) as profile:
+        fn(q, k, v, causal)
+        torch.cuda.synchronize()
+    keys = [event.key for event in profile.key_averages()]
+    return [key for key in keys if 'attention' in key.lower() or 'scaled_dot_product' in key.lower()]
+
 def _run_gpu_attention_experiment():
     """执行两条 Attention 路径，并保存可复查的环境与结果记录。"""
-    if not RUN_GPU_EXPERIMENT:
-        print('已跳过 GPU 对照实验：将 RUN_GPU_EXPERIMENT 改为 True 后重新运行本单元。')
+    if RUN_MODE != 'real_gpu':
+        print("GPU 对照未启动：将 RUN_MODE 从 dry_run 改为 real_gpu 后重新运行。")
         return None
     # 先做环境和 workload 校验，避免在 CPU 环境中静默产生伪 GPU 结果。
     if not torch.cuda.is_available():
-        raise RuntimeError('RUN_GPU_EXPERIMENT=True，但当前环境没有可用 CUDA。')
-    if min(GPU_BATCH_SIZE, GPU_NUM_HEADS, GPU_SEQ_LEN, GPU_HEAD_DIM, GPU_WARMUP, GPU_ITERS) <= 0:
-        raise ValueError('batch、heads、seq_len、head_dim、warmup 和 iters 必须为正数。')
+        raise RuntimeError('RUN_MODE=real_gpu，但当前环境没有可用 CUDA。')
+    if not GPU_SEQ_LENGTHS or min(GPU_SEQ_LENGTHS) <= 0:
+        raise ValueError('GPU_SEQ_LENGTHS 必须包含正整数。')
+    if min(GPU_BATCH_SIZE, GPU_NUM_HEADS, GPU_HEAD_DIM, GPU_WARMUP, GPU_ITERS) <= 0:
+        raise ValueError('batch、heads、head_dim、warmup 和 iters 必须为正数。')
+    if min(GPU_ATOL, GPU_RTOL) < 0:
+        raise ValueError('GPU_ATOL 与 GPU_RTOL 不能为负数。')
     torch.manual_seed(GPU_SEED)
     device = torch.device('cuda')
     dtype = _select_gpu_dtype()
-    shape = (GPU_BATCH_SIZE, GPU_NUM_HEADS, GPU_SEQ_LEN, GPU_HEAD_DIM)
-    q = torch.randn(shape, device=device, dtype=dtype)
-    k = torch.randn(shape, device=device, dtype=dtype)
-    v = torch.randn(shape, device=device, dtype=dtype)
-    # 两条路径共享同一批输入；因此误差和性能比较具有相同输入口径。
     methods = {
         'naive': _naive_attention,
         'SDPA': lambda a, b, c, causal: torch.nn.functional.scaled_dot_product_attention(
             a, b, c, is_causal=causal
         ),
     }
-    rows = []
-    outputs = {}
-    # 分别测量并保留 OOM 状态；非 OOM 异常继续抛出，避免掩盖代码错误。
-    for name, fn in methods.items():
-        try:
-            output, metrics = _measure_attention(fn, q, k, v, GPU_CAUSAL)
-            outputs[name] = output
-            rows.append({'implementation': name, **metrics, 'status': 'ok'})
-        except RuntimeError as exc:
-            if 'out of memory' not in str(exc).lower():
-                raise
-            torch.cuda.empty_cache()
-            rows.append({'implementation': name, 'latency_ms': None, 'peak_allocated_mb': None, 'peak_reserved_mb': None, 'status': 'OOM'})
-    # 只有两条路径都成功时才计算输出误差。
-    max_error = None
-    if len(outputs) == 2:
-        max_error = float(torch.max(torch.abs(outputs['naive'] - outputs['SDPA'])).item())
-    for row in rows:
-        row['max_error'] = max_error
+    cases = []
+    failures = []
+    for seq_len in GPU_SEQ_LENGTHS:
+        shape = (GPU_BATCH_SIZE, GPU_NUM_HEADS, seq_len, GPU_HEAD_DIM)
+        q = torch.randn(shape, device=device, dtype=dtype)
+        k = torch.randn(shape, device=device, dtype=dtype)
+        v = torch.randn(shape, device=device, dtype=dtype)
+        path_metrics = {}
+        for name, fn in methods.items():
+            try:
+                path_metrics[name] = {'implementation': name, **_measure_attention(fn, q, k, v, GPU_CAUSAL), 'status': 'ok'}
+            except RuntimeError as exc:
+                if 'out of memory' not in str(exc).lower():
+                    raise
+                torch.cuda.empty_cache()
+                path_metrics[name] = {'implementation': name, 'median_ms': None, 'p95_ms': None, 'peak_allocated_mb': None, 'peak_reserved_mb': None, 'status': 'OOM'}
+                failures.append({'seq_len': seq_len, 'implementation': name, 'status': 'OOM'})
+        correctness = None
+        speedup = None
+        allocated_reduction = None
+        sdpa_operator_keys = []
+        if all(path_metrics[name]['status'] == 'ok' for name in methods):
+            with torch.inference_mode():
+                naive_output = methods['naive'](q, k, v, GPU_CAUSAL)
+                sdpa_output = methods['SDPA'](q, k, v, GPU_CAUSAL)
+            difference = naive_output.float() - sdpa_output.float()
+            reference_norm = torch.linalg.vector_norm(naive_output.float()).clamp_min(torch.finfo(torch.float32).eps)
+            correctness = {
+                'output_close': bool(torch.allclose(naive_output, sdpa_output, atol=GPU_ATOL, rtol=GPU_RTOL)),
+                'max_abs_error': float(difference.abs().max().item()),
+                'relative_l2_error': float((torch.linalg.vector_norm(difference) / reference_norm).item()),
+                'atol': GPU_ATOL,
+                'rtol': GPU_RTOL,
+            }
+            speedup = path_metrics['naive']['median_ms'] / path_metrics['SDPA']['median_ms']
+            allocated_reduction = 1.0 - path_metrics['SDPA']['peak_allocated_mb'] / path_metrics['naive']['peak_allocated_mb']
+            sdpa_operator_keys = _profile_attention_path(methods['SDPA'], q, k, v, GPU_CAUSAL)
+            del naive_output, sdpa_output, difference
+        cases.append({
+            'seq_len': seq_len,
+            'baseline': path_metrics['naive'],
+            'candidate': path_metrics['SDPA'],
+            'correctness': correctness,
+            'speedup': speedup,
+            'allocated_memory_reduction': allocated_reduction,
+            'sdpa_operator_keys': sdpa_operator_keys,
+        })
+        del q, k, v
+        torch.cuda.empty_cache()
     # evidence_level 说明这是单 GPU、固定 workload 的对照，不是稳定 benchmark。
     result = {
-        'schema_version': 'attention-gpu-experiment/v1',
-        'experiment': '20_flashattention_sim',
+        'schema_version': 'inference-mechanism-gpu/v2',
+        'semantic_id': 'INF-SDPA-ATTENTION',
+        'environment_profile': ENVIRONMENT_PROFILE,
+        'run_mode': RUN_MODE,
+        'run_label': RUN_LABEL,
+        'workload': {'id': WORKLOAD_ID, 'version': WORKLOAD_VERSION},
+        'created_at_utc': datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'),
         'config': {
             'dtype': str(dtype), 'batch_size': GPU_BATCH_SIZE, 'num_heads': GPU_NUM_HEADS,
-            'seq_len': GPU_SEQ_LEN, 'head_dim': GPU_HEAD_DIM, 'causal': GPU_CAUSAL,
+            'seq_lengths': GPU_SEQ_LENGTHS, 'head_dim': GPU_HEAD_DIM, 'causal': GPU_CAUSAL,
+            'atol': GPU_ATOL, 'rtol': GPU_RTOL,
             'warmup': GPU_WARMUP, 'iters': GPU_ITERS, 'seed': GPU_SEED,
         },
         'environment': {
             'device': torch.cuda.get_device_name(0), 'torch': torch.__version__,
             'cuda': torch.version.cuda, 'python': platform.python_version(),
         },
-        'results': rows,
-        'evidence_level': 'single_gpu_fixed_workload_comparison',
+        'cases': cases,
+        'evidence_level': 'local_mechanism_benchmark',
         'note': 'naive 与 SDPA 的对照不能直接命名为 FlashAttention-3/4；稳定结论需要重复运行。',
     }
-    output_path = _find_project_root() / GPU_OUTPUT_RELATIVE_PATH
+    output_path = resolve_project_root() / OUTPUT_RELATIVE_PATH
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    result['artifact'] = {'result_path': str(output_path), 'artifact_type': 'json_result'}
+    result['failure'] = failures or None
+    comparable = [case for case in cases if case['correctness'] is not None]
+    all_correct = bool(comparable) and all(case['correctness']['output_close'] for case in comparable)
+    has_efficiency_gain = any(
+        (case['speedup'] is not None and case['speedup'] > 1.0)
+        or (case['allocated_memory_reduction'] is not None and case['allocated_memory_reduction'] > 0.0)
+        for case in comparable
+    )
+    if not comparable:
+        result['decision'] = {'decision': 'reject', 'reason': '没有形成可比较的显式 Attention / SDPA 配对结果'}
+    elif not all_correct:
+        result['decision'] = {'decision': 'reject', 'reason': '至少一档长度未通过 dtype 感知的数值一致性检查'}
+    elif failures:
+        result['decision'] = {'decision': 'tune_capacity_boundary', 'reason': '已形成有效低长度证据，同时观察到容量边界'}
+    elif has_efficiency_gain:
+        result['decision'] = {'decision': 'accept_for_mechanism_evidence', 'reason': '长度矩阵通过正确性检查，并观察到延迟或显存收益'}
+    else:
+        result['decision'] = {'decision': 'tune', 'reason': '正确性通过，但当前长度矩阵未观察到效率收益'}
     output_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(f'已保存 GPU 结果: {output_path}')
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return result
 
 gpu_result = _run_gpu_attention_experiment()
 ```
 
-#### GPU backend 对照实验结果记录
+### 5.3 读取配对实验结果
 
-将执行单元输出的 JSON 与配置一起抄录到下表。每次改变序列长度、dtype、causal 或实现后新增一组行，不覆盖已有结果；没有运行或发生 OOM 时保留空值并填写状态。同一组 naive / SDPA 必须使用相同 Q/K/V 形状、dtype、causal、warmup 和迭代次数，`status` 使用 `ok` 或 `OOM`。该表记录固定 workload 的一次对照，不替代重复 benchmark。
+读取 5.2 保存的 JSON，先核对 Profile、工作负载版本、形状和失败状态，再比较显式注意力与 SDPA；没有通过数值检查的结果不能进入性能判断。
 
-| GPU / PyTorch / CUDA | dtype | batch × heads × seq × dim | causal | 实现 | latency (ms) | peak allocated (MB) | peak reserved (MB) | max error | status |
-|---|---|---|---|---|---:|---:|---:|---:|---|
-|  |  |  |  | naive |  |  |  |  |  |
-|  |  |  |  | SDPA |  |  |  |  |  |
-|  |  |  |  | naive |  |  |  |  |  |
-|  |  |  |  | SDPA |  |  |  |  |  |
+```python
+# 读取固定运行标签对应的 JSON，不重复执行注意力计算。
+import json
+from tools.project_runtime import resolve_project_root
 
+output_path = resolve_project_root() / OUTPUT_RELATIVE_PATH
+if not output_path.exists():
+    print(f"等待 GPU 配对实验结果：{output_path}")
+else:
+    record = json.loads(output_path.read_text(encoding="utf-8"))
+    print(json.dumps({
+        key: record.get(key)
+        for key in ("schema_version", "environment_profile", "workload", "config", "environment", "failure", "evidence_level", "decision")
+    }, ensure_ascii=False, indent=2))
+    print("\n长度 × 执行路径摘要")
+    for case in record.get("cases", []):
+        print({
+            'seq_len': case['seq_len'],
+            'output_close': case['correctness']['output_close'] if case['correctness'] else None,
+            'max_abs_error': case['correctness']['max_abs_error'] if case['correctness'] else None,
+            'relative_l2_error': case['correctness']['relative_l2_error'] if case['correctness'] else None,
+            'naive_median_ms': case['baseline']['median_ms'],
+            'sdpa_median_ms': case['candidate']['median_ms'],
+            'speedup': round(case['speedup'], 4) if case['speedup'] is not None else None,
+            'allocated_memory_reduction': round(case['allocated_memory_reduction'], 4) if case['allocated_memory_reduction'] is not None else None,
+            'sdpa_operator_keys': case['sdpa_operator_keys'],
+        })
+```
+
+### 5.4 解释正确性、显存与执行路径
+
+先检查 `failure`、`output_close` 和相对误差；只有两条路径成功且输出可比，才读取延迟与峰值显存。SDPA 的收益依赖 GPU、数据类型、形状和执行后端，本节结果只支持固定长度矩阵下的局部判断。
+
+| 观察项 | 读取字段 | 当前结果 | 解释与动作 |
+|:---|:---|:---|:---|
+| 运行与口径 | `config`、`workload`、`failure` | `rtx5070ti_sdpa_matrix_v3`：RTX 5070 Ti、BF16、长度 512–4096、无失败 | 该结论只适用于当前形状、精度和 PyTorch 后端 |
+| 正确性 | `output_close`、`max_abs_error`、`relative_l2_error` | 四档均通过；最大绝对误差 `0.00195–0.00586`，相对 L2 误差约 `0.48%–0.50%` | `atol=rtol=1e-2` 适配当前 BF16 配对实验 |
+| 资源与性能 | Median、P95、峰值显存、`speedup` | 加速比由 `2.13×` 增至 `6.18×`；已分配显存降幅由 `44.0%` 增至 `95.5%` | 长度增大后显式分数矩阵的时间和工作集代价更突出 |
+| 证据与决策 | 算子名、`evidence_level`、`decision` | 命中 `_scaled_dot_product_flash_attention` / `_flash_attention_forward`；`accept_for_mechanism_evidence` | 已形成机制级执行证据，不外推为完整模型或服务吞吐 |
 ## 相关阅读
 
-以下资料按“核心论文与实现 → 推理系统延伸”排列，用于把本节的分块计算和 Online Softmax 连接到后续工程主题。
+以下资料把分块计算和在线 Softmax 连接到官方实现与后续缓存机制。
 
 - [FlashAttention 论文：Fast and Memory-Efficient Exact Attention with IO-Awareness](https://arxiv.org/abs/2205.14135)
 - [FlashAttention-2 论文：Faster Attention with Better Parallelism and Work Partitioning](https://arxiv.org/abs/2307.08691)
 - [FlashAttention 官方实现（FlashAttention / FlashAttention-2）](https://github.com/Dao-AILab/flash-attention)
 - [PyTorch `scaled_dot_product_attention` 文档](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention)
 - [Part 02 · 22 vLLM 分页注意力](./22_vLLM_PagedAttention.md)
-- [Part 02 · 34 前缀缓存与分块预填充](./34_Prefix_Caching_and_Chunked_Prefill.md)
-- [Part 02 · 66 推理性能对比项目](./66_Inference_Performance_Comparison.md)

@@ -1,59 +1,49 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="680" viewBox="0 0 1500 680" role="img" aria-labelledby="title desc">
-<title id="title">Attention 的计算路径与 KV 状态复用</title>
-<desc id="desc">从自回归 Attention 的总览节点分出当前步计算和历史状态复用两条机制分支。</desc>
-<defs>
-  <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker>
-  <style>
-    .title { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 30px; font-weight: 700; fill: #0f172a; }
-    .sub { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 16px; font-weight: 500; fill: #475569; }
-    .group { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 16px; font-weight: 700; fill: #64748b; }
-    .head { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 18px; font-weight: 700; fill: #111827; }
-    .body { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 14px; font-weight: 500; fill: #334155; }
-    .small { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 13px; font-weight: 500; fill: #475569; }
-    .box { stroke-width: 2.5; rx: 16; }
-    .panel { stroke-width: 2; rx: 22; }
-  .line { stroke: #475569; stroke-width: 3; fill: none; marker-end: url(#arrow); }
-  .branch { stroke: #64748b; stroke-width: 2.7; fill: none; marker-end: url(#arrow); }
-  .cycle { stroke: #0284c7; stroke-width: 3; fill: none; marker-end: url(#arrow); }
-  .readback { stroke: #7c3aed; stroke-width: 3; fill: none; stroke-dasharray: 9 7; marker-end: url(#arrow); }
-  </style>
-</defs>
-<rect width="1500" height="680" fill="#f8fafc"/>
-<text x="70" y="58" class="title">Attention：计算路径与 KV 状态复用</text>
-<text x="70" y="91" class="sub">从一次自回归计算出发，分别观察当前 token 如何得到上下文，以及历史 K/V 如何被保存和读取。</text>
-
-<rect x="500" y="120" width="500" height="82" fill="#e0f2fe" class="box" stroke="#0284c7"/>
-<text x="750" y="153" text-anchor="middle" class="head">自回归 Attention</text>
-<text x="750" y="180" text-anchor="middle" class="body">当前 token 读取历史上下文，并产生下一步所需状态</text>
-
-<rect x="45" y="275" width="760" height="280" fill="#ffffff" class="panel" stroke="#cbd5e1"/>
-<text x="75" y="312" class="group">当前步计算：从输入得到上下文表示</text>
-<rect x="75" y="365" width="155" height="105" fill="#dbeafe" class="box" stroke="#3b82f6"/>
-<text x="152" y="401" text-anchor="middle" class="head">输入表示</text><text x="152" y="430" text-anchor="middle" class="body">hidden state</text><text x="152" y="453" text-anchor="middle" class="small">进入 Q / K / V</text>
-<rect x="265" y="365" width="155" height="105" fill="#dcfce7" class="box" stroke="#16a34a"/>
-<text x="342" y="401" text-anchor="middle" class="head">Q / K / V</text><text x="342" y="430" text-anchor="middle" class="body">查询、索引、内容</text><text x="342" y="453" text-anchor="middle" class="small">K / V 可缓存</text>
-<rect x="455" y="365" width="155" height="105" fill="#fef3c7" class="box" stroke="#d97706"/>
-<text x="532" y="401" text-anchor="middle" class="head">相关性计算</text><text x="532" y="430" text-anchor="middle" class="body">Q 与 K 比较</text><text x="532" y="453" text-anchor="middle" class="small">形成注意力权重</text>
-<rect x="645" y="365" width="155" height="105" fill="#fce7f3" class="box" stroke="#db2777"/>
-<text x="722" y="401" text-anchor="middle" class="head">上下文聚合</text><text x="722" y="430" text-anchor="middle" class="small">权重 × V</text><text x="722" y="453" text-anchor="middle" class="small">得到上下文</text>
-<path d="M230 417 H255" class="line"/><path d="M420 417 H445" class="line"/><path d="M610 417 H635" class="line"/>
-
-<rect x="850" y="275" width="605" height="280" fill="#fffbeb" class="panel" stroke="#fcd34d"/>
-<path d="M650 202 V240 H425 V275" class="branch"/>
-<path d="M850 202 V240 H1152 V275" class="branch"/>
-<text x="880" y="312" class="group">历史状态复用：让下一步 Decode 读取已有信息</text>
-<rect x="880" y="365" width="155" height="105" fill="#ede9fe" class="box" stroke="#7c3aed"/>
-<text x="957" y="401" text-anchor="middle" class="head">KV 组织</text><text x="957" y="430" text-anchor="middle" class="body">不同的 KV 组织方式</text><text x="957" y="453" text-anchor="middle" class="small">MHA / GQA / MQA；MLA 见后续扩展</text>
-<rect x="1070" y="365" width="155" height="105" fill="#e0f2fe" class="box" stroke="#0284c7"/>
-<text x="1147" y="401" text-anchor="middle" class="head">保存历史 K / V</text><text x="1147" y="430" text-anchor="middle" class="body">沿序列增长</text><text x="1147" y="453" text-anchor="middle" class="small">占用显存与带宽</text>
-<rect x="1260" y="365" width="155" height="105" fill="#dcfce7" class="box" stroke="#16a34a"/>
-<text x="1337" y="401" text-anchor="middle" class="head">下一步 Decode</text><text x="1337" y="430" text-anchor="middle" class="body">读取历史状态</text><text x="1337" y="453" text-anchor="middle" class="small">继续生成</text>
-<path d="M1035 417 H1060" class="line"/><path d="M1225 417 H1250" class="line"/>
-
-<!-- 两个分组之间的状态循环：当前步写入，下一步读取 -->
-<path d="M342 470 V590 H1147 V470" class="cycle"/>
-<path d="M1337 470 V625 H152 V470" class="readback"/>
-<text x="745" y="570" text-anchor="middle" class="small">当前 token 的 K / V 写入历史 Cache</text>
-<text x="745" y="650" text-anchor="middle" class="small">下一步 Decode 读取历史状态，进入新一轮计算</text>
-
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="470" viewBox="0 0 1500 470" role="img" aria-labelledby="title desc">
+<title id="title">单步Attention的当前计算与下一轮KV状态</title><desc id="desc">旧缓存C_t减1与当前未扩展K/V只追加一次形成C_t。C_t一路匹配查询头后用于本轮Attention，一路保存供下一轮；Q与mask分别输入，聚合后经输出投影回主状态。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker>
+<style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#172033}.title{font-size:28px;font-weight:700}.sub{font-size:18px;fill:#475569}.head{font-size:19px;font-weight:700}.body{font-size:18px}.small{font-size:16px;fill:#475569}.node{stroke-width:2;rx:12}.flow{stroke:#475569;stroke-width:2.5;fill:none;marker-end:url(#arrow)}</style></defs>
+<rect width="1500" height="470" fill="#f8fafc" data-layout-role="decoration"/>
+<text x="55" y="48" class="title" text-anchor="start">当前K/V追加一次，新缓存同时服务本轮读取与下一轮保存</text>
+<text x="55" y="80" class="sub" text-anchor="start">以单步解码为例：旧缓存Cₜ₋₁已有t−1个位置，本轮追加第t个位置后得到Cₜ。</text>
+<rect x="55" y="140" width="180" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="145" y="169" class="head" text-anchor="middle">当前主状态 xₜ</text>
+<text x="145" y="197" class="body" text-anchor="middle">本轮Token表示</text>
+<rect x="300" y="140" width="200" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="400" y="169" class="head" text-anchor="middle">Q/K/V投影</text>
+<text x="400" y="197" class="body" text-anchor="middle">分别组织Query与KV头</text>
+<rect x="560" y="110" width="200" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="660" y="139" class="head" text-anchor="middle">当前Qₜ</text>
+<text x="660" y="167" class="body" text-anchor="middle">[B,H,1,D]</text>
+<rect x="560" y="260" width="200" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="660" y="289" class="head" text-anchor="middle">当前Kₜ、Vₜ</text>
+<text x="660" y="317" class="body" text-anchor="middle">KV头保持未扩展</text>
+<rect x="55" y="310" width="220" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="165" y="339" class="head" text-anchor="middle">旧缓存 Cₜ₋₁</text>
+<text x="165" y="367" class="body" text-anchor="middle">未扩展KV头；t−1个位置</text>
+<rect x="830" y="260" width="220" height="80" class="node" fill="#dcfce7" stroke="#15803d"/>
+<text x="940" y="289" class="head" text-anchor="middle">追加得到 Cₜ</text>
+<text x="940" y="317" class="body" text-anchor="middle">[历史, 当前K/V]</text>
+<rect x="1080" y="145" width="190" height="110" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="1175" y="174" class="head" text-anchor="middle">注意力与聚合</text>
+<text x="1175" y="202" class="body" text-anchor="middle">匹配Q头后读取KV</text>
+<rect x="1310" y="145" width="140" height="110" class="node" fill="#ede9fe" stroke="#7c3aed"/>
+<text x="1380" y="174" class="head" text-anchor="middle">输出投影</text>
+<text x="1380" y="202" class="body" text-anchor="middle">回到主状态</text>
+<rect x="830" y="390" width="220" height="60" class="node" fill="#dcfce7" stroke="#15803d"/>
+<text x="940" y="419" class="head" text-anchor="middle">供下一轮复用</text>
+<text x="940" y="447" class="body" text-anchor="middle">保存未扩展的Cₜ</text>
+<rect x="1310" y="330" width="140" height="70" class="node" fill="#fef3c7" stroke="#d97706"/>
+<text x="1380" y="359" class="head" text-anchor="middle">可见范围M</text>
+<text x="1380" y="387" class="body" text-anchor="middle">加到scores</text>
+<path id="x-to-projections" d="M235 180H300" class="flow"/>
+<path id="query-projection" d="M500 160H530V150H560" class="flow"/>
+<path id="kv-projection" d="M500 200H530V300H560" class="flow"/>
+<path id="current-to-cache" d="M760 300H830" class="flow"/>
+<path id="past-to-cache" d="M275 350H790V320H830" class="flow"/>
+<path id="query-to-attention" d="M760 150H1030V175H1080" class="flow"/>
+<path id="cache-to-attention" d="M1050 300H1175V255" class="flow"/>
+<path id="cache-to-next" d="M940 340V390" class="flow"/>
+<path id="attention-to-output" d="M1270 200H1310" class="flow"/>
+<path id="mask-to-attention" d="M1380 330V285H1240V255" class="flow"/>
+<text x="55" y="450" class="small" text-anchor="start">模型集成时在Q/K加入RoPE；位置旋转机制见前置阅读。</text>
 </svg>

@@ -1,6 +1,6 @@
 # 08. Programming Models CUDA Triton | 编程模型演进
 
-**难度：** Medium | **环境：** GPU optional
+**难度：** Medium | **环境：** CPU-first | **标签：** `算子编程`, `CUDA`, `Triton` | **目标人群：** 编译与系统入门者
 
 > 🚀 **云端运行环境**
 >
@@ -9,153 +9,238 @@
 > [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/datawhalechina/llm-algo-leetcode/blob/main/01_Hardware_Math_and_Systems/08_Programming_Models_CUDA_Triton.ipynb)
 > [![Open In Studio](https://img.shields.io/badge/Open%20In-ModelScope-blueviolet?logo=alibabacloud)](https://modelscope.cn/my/mynotebook) *(国内推荐：魔搭社区免费实例)*
 
-**标签：** `算子编程`, `CUDA`, `Triton` | **目标人群：** 编译与系统入门者
 
 ---
 
 ## 本节导读
 
-从 PyTorch 写法走到 CUDA / Triton，并不是为了“更底层”本身，而是因为框架级算子组合并不总能贴住硬件执行粒度。只要中间张量太多、launch 太碎，或者数据布局和 tile 组织没法显式控制，性能上限就会很快被访存和调度开销卡住。
+计算 `y = (x + b) * s` 时，可以直接组合PyTorch算子，也可以让编译器融合，或编写自定义计算内核（kernel）。这些实现保持相同的计算要求，却可能产生不同的中间读写、线程分工和启动次数。应先判断哪些工作可以减少，再决定需要控制哪些执行细节。
 
-这一页在整个教程的纵向主线里属于 `Part 01` 通向 `Part 03 / Part 04` 的桥接页，优先服务 `推理优化路线` 里的算子下沉判断，也给后续系统优化页建立编程模型前置。学完这里，后面再看 `18 / 19 / 32` 以及 `Part 03` 的 Triton kernel 实战时，你会更容易判断瓶颈到底停留在框架级组合、算子级组织，还是已经值得下沉到 CUDA / Triton；如果这里没学明白，后面很容易把“自定义 kernel”误当成默认更高级的选择，而说不清它到底补的是哪一层控制权。按专题归类，这一页主要属于 `编译与图优化专题` 的基础入口，同时支撑后续 kernel 实现主线。
+本节比较框架、CUDA与Triton的控制范围，计算串行链的逻辑读写、线程分组和共享数据的成本。它支撑算子优化中的实现选择；线程映射继续进入15节，Triton数据块映射继续进入18节。
 
-**关键词：** `grid`, `block`, `kernel`
+**关键词：** 编程模型、计算内核、线程块、数据块
+
+![从张量表达式到 CUDA 与 Triton 映射](../public/01_Hardware_Math_and_Systems/08_programming_model_mapping.svg)
 
 ---
+
 ## 前置阅读
-**导语：** 这一页先把从 PyTorch 到 CUDA / Triton 的编程模型演进接上，再看为什么自定义算子会更接近硬件。
-- [Group 1D: Heterogeneous Scheduling and Operator Programming | 1D: 异构调度与算子编程](./1D.md)
-- [15. CUDA Execution Model | CUDA 执行模型](./15_CUDA_Execution_Model.md)
-- [16. Warp Block SharedMemory Basics | Warp、Block 与 Shared Memory 基础](./16_Warp_Block_SharedMemory_Basics.md)
-## 相关阅读
-**导语：** 如果想继续把编程模型和 kernel 组织方式补完整，可以接着看这些页。
-- [Part 03: Triton Kernel Development | 第三部分：Triton 算子开发](../03_Triton_Kernels/intro.md)
-- [01. Triton 入门与 Hello World：向量加法 (Vector Addition)](../03_Triton_Kernels/01_Triton_Vector_Addition.md)
-- [04. Triton 矩阵乘法 (GEMM) 与自动调优 (Autotune)](../03_Triton_Kernels/04_Triton_GEMM_Tutorial.md)
----
-## Q1：为什么我们需要用 CUDA 或 Triton 编写自定义算子？
 
-<details><summary>点击展开查看解析</summary>
+先区分设备的计算与存储资源，再看编程模型如何组织任务。
 
-PyTorch 原生操作方便，但它默认把很多执行细节交给框架和后端。
+- [03 GPU架构与内存层次](./03_GPU_Architecture_and_Memory.md)：流式多处理器、寄存器、共享内存与设备内存的关系。
 
-当一个计算链里出现大量小算子、重复的 HBM 往返、或者对布局和 tile 有强约束时，原生写法往往会留下更多中间张量和 launch 开销。自定义 CUDA 或 Triton 的价值，不是“更底层”本身，而是把算子组织方式重新对齐到硬件执行粒度。
+## Q1：同一计算为什么会有不同的中间读写？
 
-所以这类问题的关键，不是“要不要手写 kernel”，而是“哪些数据流和执行流必须由我们显式控制”。
-</details>
-### Q1小验证：为什么原生操作可能慢
+将 `x + b` 与后续乘法分开执行时，第一步的中间结果通常先写出，再由第二步读取；融合实现可以直接消费这个中间值。PyTorch表达的是张量运算，实际使用分离算子、编译融合还是库调用，取决于执行路径。CUDA和Triton还允许直接设计自定义内核的数据处理方式。
 
-先想是不是中间张量太多。
+先用更简单的串行链比较读写：每个算子完整读取一个等大张量，并写出一个等大张量，其他输入暂不计入。三个算子分开执行，对应三次读、三次写；完全融合假设下，只保留一次输入读取与一次最终输出写入。这里比较的是逻辑全局读写，缓存命中与实际生成实现会影响设备内存流量。
+
+### Q1 机制计算器：核对串行链的逻辑字节量
+
+固定每个张量为8,000,000 B，分别比较两个算子、三个算子与完全融合的读写；一次“读”表示完整读取一个张量。
+
 
 ```python
-def memory_traffic(num_ops, fused=False):
-    # 自定义算子的价值，不在于把名字写得更底层，而在于减少中间张量落地。
-    input_reads = num_ops
-    output_writes = 1
-    intermediate_writes = max(num_ops - 1, 0) if not fused else max(num_ops - 2, 0)
-    return input_reads + output_writes + intermediate_writes
+def memory_traffic(num_ops: int, tensor_bytes: int, fused: bool = False) -> dict:
+    """按单输入、等大输出的串行链，返回整张量读写次数与逻辑字节量。"""
+    if any(type(value) is not int or value <= 0
+           for value in (num_ops, tensor_bytes)):
+        raise ValueError("num_ops 和 tensor_bytes 须为正整数")
+    if type(fused) is not bool:
+        raise ValueError("fused 须为布尔值")
+    reads = 1 if fused else num_ops
+    writes = 1 if fused else num_ops
+    return {"reads": reads, "writes": writes,
+            "traffic_bytes": (reads + writes) * tensor_bytes}
 
-cases = [
-    ('separate_ops', memory_traffic(3, fused=False)),
-    ('fused_ops', memory_traffic(3, fused=True)),
-    ('longer_chain', memory_traffic(5, fused=False)),
-]
-for name, traffic in cases:
-    print(name, '-> traffic units:', traffic)
-print('fusion wins when it removes intermediate writes, not when it only shortens code')
+
+tensor_bytes = 8_000_000
+cases = {
+    "two_separate": memory_traffic(num_ops=2, tensor_bytes=tensor_bytes),
+    "three_separate": memory_traffic(num_ops=3, tensor_bytes=tensor_bytes),
+    "three_fused": memory_traffic(num_ops=3, tensor_bytes=tensor_bytes, fused=True),
+}
+assert cases["two_separate"]["traffic_bytes"] == 32_000_000
+assert cases["three_separate"] == {
+    "reads": 3, "writes": 3, "traffic_bytes": 48_000_000,
+}
+assert cases["three_fused"] == {
+    "reads": 1, "writes": 1, "traffic_bytes": 16_000_000,
+}
+assert memory_traffic(num_ops=1, tensor_bytes=4)["traffic_bytes"] == 8
+for name, result in cases.items():
+    print(f"{name}: 读 {result['reads']} 次，写 {result['writes']} 次，"
+          f"逻辑读写 {result['traffic_bytes']:,} B")
 
 ```
 
-## Q2：CUDA 的线程层级结构与 GPU 硬件执行单元如何对应？
+## Q2：单个CUDA线程块怎样按Warp分组？
 
-<details><summary>点击展开查看解析</summary>
+CUDA用线程（Thread）执行局部计算，一组线程构成线程块（Block），一次启动的全部线程块构成网格（Grid）。NVIDIA硬件将同一块的线程按32个组成线程束（Warp），线程在Warp中的位置称为Lane。这些任务单位如何在流式多处理器（SM）上驻留，还要考虑资源和调度。
 
-CUDA 的层级不是语法装饰，而是把“任务怎么切”映射到“硬件怎么调度”。
+48个线程需要两个Warp，共64个线程槽，其中16个槽没有分配线程，槽利用比例为75%。这个比例描述块内线程打包；SM占用率（occupancy）则描述驻留Warp数相对设备上限的比例，还需要资源与设备信息。
 
-- grid 决定一次 kernel launch 覆盖多少独立工作；
-- block 决定哪一组线程能共享数据和同步；
-- warp 是硬件实际调度的基本单位；
-- thread 是最细的计算粒度。
+这一步先检查一个块怎样打包线程；整个输入需要多少块，在[15 CUDA执行模型](./15_CUDA_Execution_Model.md)按元素数量计算。同一块内线程如何交换并复用数据，再进入[16 块内协作](./16_Warp_Block_SharedMemory_Basics.md)。
 
-理解这层映射后，就能看出为什么同样的代码，线程数、block 数和 warp 利用率不同，性能会差很多。
-</details>
-### Q2小验证：层级怎么对应
+### Q2 机制计算器：核对单块线程打包
 
-把执行层级记清楚，后面读 kernel 会更顺。
+先核对48个线程需要两个Warp、余下16个未分配槽，再比较1、32与33个线程。这里固定32线程Warp，尚未给出整个输入的元素数，因此不计算Grid或尾部越界线程。
+
 
 ```python
-def block_launch_stats(num_threads, warp_size=32):
-    # grid/block/warp/thread 的对应关系，最终会落到 warp 数和空转 lane 上。
+def block_launch_stats(num_threads: int) -> dict:
+    """按32线程Warp计算单块线程槽，返回Warp数、未分配槽数和利用比例。"""
+    if type(num_threads) is not int or num_threads <= 0:
+        raise ValueError("num_threads 须为正整数")
+    warp_size = 32
     warps = (num_threads + warp_size - 1) // warp_size
-    active_lanes = num_threads
-    wasted_lanes = warps * warp_size - num_threads
-    occupancy = active_lanes / (warps * warp_size)
-    return {'warps': warps, 'wasted_lanes': wasted_lanes, 'occupancy': round(occupancy, 2)}
+    thread_slots = warps * warp_size
+    return {
+        "warps": warps,
+        "unassigned_slots": thread_slots - num_threads,
+        "thread_slot_utilization": num_threads / thread_slots,
+    }
 
-for threads in [48, 64, 96, 128]:
-    print(threads, 'threads ->', block_launch_stats(threads))
-print('线程层级的关键不是层级名，而是 warp 是否被填满')
 
-```
-
-## Q3：跨线程共享和同步机制如何限制和优化性能？
-
-<details><summary>点击展开查看解析</summary>
-
-跨线程共享真正解决的是“同一份数据能不能在片上被复用”。
-
-如果数据只被读一次，shared memory 和同步的开销可能不值；如果同一份数据会被 block 内多个线程反复使用，先放到 shared memory 再同步，通常能换回更多 HBM 访问的节省。
-
-所以这里不是“共享越多越好”，而是“复用收益是否足以覆盖同步代价”。
-</details>
-### Q3小验证：共享为什么会和同步绑定
-
-复用越多，协作就越重要。
-
-```python
-def shared_tradeoff(reuse_times, sync_points, hbm_cost=10, smem_cost=2, sync_cost=3):
-    # 共享只有在复用收益大于同步代价时才值得。
-    saved_hbm = max(reuse_times - 1, 0) * (hbm_cost - smem_cost)
-    penalty = sync_points * sync_cost
-    return {'net_gain': saved_hbm - penalty, 'worth_it': saved_hbm > penalty}
-
-for case in [(1, 0), (2, 1), (4, 1), (4, 3)]:
-    print(case, '->', shared_tradeoff(*case))
-print('shared memory is good only when reuse amortizes synchronization')
+threads = 48
+packed = block_launch_stats(num_threads=threads)
+assert packed == {
+    "warps": 2, "unassigned_slots": 16, "thread_slot_utilization": 0.75,
+}
+assert block_launch_stats(num_threads=1)["unassigned_slots"] == 31
+assert block_launch_stats(num_threads=32)["thread_slot_utilization"] == 1.0
+assert block_launch_stats(num_threads=33)["unassigned_slots"] == 31
+print(f"{threads} 个线程：{packed['warps']} 个Warp，"
+      f"未分配 {packed['unassigned_slots']} 个槽，"
+      f"线程槽利用比例 {packed['thread_slot_utilization']:.0%}")
 
 ```
 
-## Q4：Triton 为什么能降低算子开发门槛？
+## Q3：共享数据省下的读取能否覆盖同步成本？
 
-<details><summary>点击展开查看解析</summary>
+块内多个线程重复读取同一数据块时，可以先将它搬入共享内存，再供消费者使用。共享内存是线程块协作使用的片上存储；同步保证消费者在写入完成后读取。若数据只使用一次，就没有可省的重复读取，还可能增加协作成本。
 
-Triton 的抽象重点，不是“帮你自动变快”，而是把 tile、block 和布局这些样板性细节收起来，让你先把张量切分方式写清楚。
+假设64,000 B的数据块完整读取两次，复用可省去一次64,000 B的全局读取。按给定的16,000 B/us带宽换算为4 us，再与同步开销比较。若一次同步假设为2 us，那么同步一、二、三次时，模型净节省分别为2、0、−2 us。这个对照说明显式控制可能带来额外工作；缓存、共享内存访问与其他指令还需在实际实现中继续核对。
 
-和 CUDA 相比，它并不是取消底层约束，而是把底层约束收束成更少的显式概念：布局、mask、tile 和 program 关系。
+### Q3 对照验证：比较节省时间大于、等于和小于同步开销
 
-所以 Triton 的门槛更低，是因为它减少了模板代码；但它的性能边界，仍然取决于你对执行粒度和数据布局的理解。
-</details>
-### Q4小验证：Triton 抽象了什么
+先核对4 us的读取估算，再只改变同步次数；各次同步统一假设为2 us。
 
-先看块组织，再看算子细节。
 
 ```python
-def triton_benefit(tile, layout_contiguous=True, boilerplate_lines=80):
-    # Triton 的门槛低，靠的是把 tile / layout / launch 的样板代码抽掉。
+import math
+
+
+def shared_tradeoff(
+    reuse_times: int, sync_points: int, tile_bytes: int,
+    bandwidth_bytes_per_us: float, sync_cost_us: float,
+) -> dict:
+    """按完整数据块复用和给定带宽，返回逻辑读取减少量及简化时间差（us）。"""
+    if (type(reuse_times) is not int or reuse_times <= 0
+            or type(sync_points) is not int or sync_points < 0
+            or type(tile_bytes) is not int or tile_bytes <= 0):
+        raise ValueError("复用次数和数据块字节数须为正整数，同步次数须为非负整数")
+    if any(type(value) not in (int, float) or not math.isfinite(value)
+           for value in (bandwidth_bytes_per_us, sync_cost_us)):
+        raise ValueError("带宽和单次同步耗时须为有限实数")
+    if bandwidth_bytes_per_us <= 0 or sync_cost_us < 0:
+        raise ValueError("带宽须为正数，同步耗时须为非负数")
+    saved_read_bytes = (reuse_times - 1) * tile_bytes
+    estimated_read_saved_us = saved_read_bytes / bandwidth_bytes_per_us
+    sync_us = sync_points * sync_cost_us
+    return {
+        "saved_global_read_bytes": saved_read_bytes,
+        "estimated_read_saved_us": estimated_read_saved_us,
+        "synchronization_us": sync_us,
+        "estimated_net_saved_us": estimated_read_saved_us - sync_us,
+    }
+
+
+base = dict(reuse_times=2, tile_bytes=64_000,
+            bandwidth_bytes_per_us=16_000, sync_cost_us=2.0)
+reports = {count: shared_tradeoff(**base, sync_points=count) for count in (1, 2, 3)}
+assert reports[1]["saved_global_read_bytes"] == 64_000
+assert reports[1]["estimated_read_saved_us"] == 4.0
+assert reports[1]["synchronization_us"] == 2.0
+assert [reports[count]["estimated_net_saved_us"] for count in (1, 2, 3)] == [2, 0, -2]
+no_reuse = shared_tradeoff(**(base | {"reuse_times": 1}), sync_points=1)
+assert no_reuse["saved_global_read_bytes"] == 0
+assert no_reuse["estimated_net_saved_us"] == -2
+for count, result in reports.items():
+    print(f"同步 {count} 次：模型净节省 {result['estimated_net_saved_us']:g} us")
+
+```
+
+## Q4：Triton把哪些映射工作交给编译器？
+
+Triton用程序实例（Program）处理一个逻辑数据块（Tile），用启动网格安排这些实例，用掩码（Mask）屏蔽超出输入的位置。开发者仍需选择数据块、组织地址和复用关系；编译器根据表达式与配置将块内工作映射到线程、指令和资源。CUDA更直接地用线程索引和同步原语表达这些工作，两者都需要检查实际布局和执行结果。
+
+例如1000个元素按每块128个槽处理，需要8个Program，共1024个槽，其中24个槽在访问时被屏蔽。下面为一个连续布局示例检查给定的数据类型支持与填充比例上限；非连续输入也可有对应实现，应先改写地址计算，而不是认定Triton只能处理连续输入。
+
+### Q4 条件筛选：逐项改变布局、数据类型与填充比例
+
+布局和数据类型支持为给定条件，填充比例按“屏蔽槽数／总槽数”计算。先比较1000个元素的覆盖，再检查比例恰好等于上限时能否保留。
+
+
+```python
+def triton_candidate(
+    num_elements: int, block_size: int, layout_contiguous: bool,
+    dtype_supported: bool, max_padding_ratio: float = 0.25,
+) -> dict:
+    """检查给定连续布局示例的条件；返回几何覆盖和未满足项。"""
+    if any(type(value) is not int or value <= 0 for value in (num_elements, block_size)):
+        raise ValueError("元素数和块大小须为正整数")
+    if type(layout_contiguous) is not bool or type(dtype_supported) is not bool:
+        raise ValueError("布局和数据类型检查须为布尔值")
+    if (type(max_padding_ratio) not in (int, float)
+            or not math.isfinite(max_padding_ratio) or not 0 <= max_padding_ratio < 1):
+        raise ValueError("填充比例上限须为 [0, 1) 内的有限实数")
+    programs = (num_elements + block_size - 1) // block_size
+    padding_ratio = (programs * block_size - num_elements) / (programs * block_size)
+    reasons = []
     if not layout_contiguous:
-        return {'boilerplate_saved': 0, 'ready': False}
-    saved = max(boilerplate_lines - tile // 2, 0)
-    return {'boilerplate_saved': saved, 'ready': True}
+        reasons.append("non_contiguous_layout")
+    if not dtype_supported:
+        reasons.append("unsupported_dtype")
+    if padding_ratio > max_padding_ratio:
+        reasons.append("padding_ratio")
+    return {"stated_conditions_met": not reasons, "programs": programs,
+            "padding_ratio": padding_ratio, "reasons": reasons}
 
-for case in [(64, True, 80), (128, True, 80), (128, False, 80)]:
-    print(case, '->', triton_benefit(*case))
-print('Triton abstracts launch and tiling details, but still depends on layout discipline')
+
+base = dict(num_elements=1000, block_size=128, layout_contiguous=True,
+            dtype_supported=True, max_padding_ratio=0.25)
+changes = {
+    "given_conditions": {},
+    "layout_miss": {"layout_contiguous": False},
+    "dtype_miss": {"dtype_supported": False},
+    "at_padding_limit": {"num_elements": 96},
+    "over_padding_limit": {"num_elements": 95},
+}
+reports = {name: triton_candidate(**(base | change))
+           for name, change in changes.items()}
+assert reports["given_conditions"]["programs"] == 8
+assert reports["given_conditions"]["padding_ratio"] == 24 / 1024
+assert reports["layout_miss"]["reasons"] == ["non_contiguous_layout"]
+assert reports["dtype_miss"]["reasons"] == ["unsupported_dtype"]
+assert reports["at_padding_limit"]["stated_conditions_met"]
+assert reports["at_padding_limit"]["padding_ratio"] == 0.25
+assert reports["over_padding_limit"]["reasons"] == ["padding_ratio"]
+for name, result in reports.items():
+    print(f"{name}: Program数={result['programs']}，"
+          f"屏蔽槽比例={result['padding_ratio']:.2%}，未满足项={result['reasons']}")
 
 ```
 
-## ⚠️ 常见误区
+## 怎样选择下一步要改变的执行方式？
 
-- 自定义算子不是为了炫技，而是为了更好地控制执行路径。
-- CUDA 和 Triton 是不同范式，但目标都在靠近硬件。
-- 共享和同步是一起看的，不能只谈一个。
-- 编程模型的核心是映射，不是语法本身。
+中间结果反复写出时，先比较现有编译融合能否消除这些边界；需要改变协作加载、布局或同步时，再选择CUDA或Triton表达相应算法。输出、形状与边界核对通过后，比较包含必要适配与同步的调用时间，才能判断增加的控制是否值得。
+
+## 相关阅读
+
+按需要控制的执行细节，继续学习编译、线程或数据块映射。
+
+- [09 AI编译器与计算图优化](./09_AI_Compilers_and_Graph_Optimization.md)：检查现有编译路径能否消除中间读写。
+- [15 CUDA执行模型](./15_CUDA_Execution_Model.md)：从任务规模推导线程块，并检查资源预算。
+- [18 Triton分块模型](./18_Triton_Block_Model.md)：用Program、偏移与掩码覆盖输入空间。

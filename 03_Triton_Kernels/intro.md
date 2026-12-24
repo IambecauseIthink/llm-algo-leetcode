@@ -1,48 +1,31 @@
 # Part 03: Triton Kernel Development | 第三部分：Triton 算子开发
 
-## Part Overview | Part 概览
+<a id="part-overview-part-概览"></a>
 
-本部分位于 Part 2 之后、Part 4 之前，重点是把第二部分的算法实现进一步落到 Triton 层，形成从 `PyTorch -> Triton` 的算子实现过渡：先理解算子行为，再把 kernel、融合、调优和 profiling 真正落到 GPU 上。它承担的是“从框架级实现走向高性能 kernel”的中间层作用，也是后续 CUDA 系统优化的重要前导。
+Part 03 用 Triton 实现 Part 02 中的张量计算，并检验结果是否正确、实际耗时花在哪里。程序怎样划分工作、每个块怎样索引数据，是理解这些内核的共同基础。Attention、推理内核和调试集成可以按问题分别阅读。
 
-Part 3 更像一张 Triton 实战地图：基础 kernel、设计模式、Attention 优化、推理优化和项目收口可以从不同入口进入，最后都汇到可运行、可调优的 kernel 实战。
-
-## Part Asset Overview | Part 资产总览
-
-本章内容按 5 个主题组组织，后续页面也沿该结构继续扩展。
-
-> 导航说明：先看总览，再进入具体组页。
-> 组页负责组内阅读顺序与资产收口，不需要一次性读完全部页面。
-> Part 3 既是 Triton 算子开发目录，也是 Part 2 之后、Part 4 之前的实现衔接层。
-
-| 学习组 | 职责作用 | 当前内容映射 | 每组多少节 |
-|:---|:---|:---|:---|
-| [3.1](./3_1.md) | 建立 Triton 编程模型和基础 kernel 直觉 | [01](./01_Triton_Vector_Addition.ipynb)、[02](./02_Triton_Fused_SwiGLU.ipynb)、[03](./03_Triton_Fused_RMSNorm.ipynb)、[04](./04_Triton_GEMM_Tutorial.ipynb)、[05](./05_Triton_Autotune_and_Profiling.ipynb) | 5 |
-| [3.2](./3_2.md) | 过渡到 Softmax 和设计模式 | [06](./06_Triton_Fused_Softmax.ipynb)、[06.5](./06_5_Triton_Design_Patterns.md) | 2 |
-| [3.3](./3_3.md) | 推进 Attention 路径上的算子优化 | [07](./07_Triton_Fused_RoPE.ipynb)、[08](./08_Triton_Flash_Attention.ipynb)、[09](./09_Triton_PagedAttention.ipynb) | 3 |
-| [3.4](./3_4.md) | 补齐推理侧的压缩和多 LoRA | [10](./10_Triton_Quantization.ipynb)、[11](./11_Triton_Multi_LoRA.ipynb) | 2 |
-| [3.5](./3_5.md) | 收口调试、内存模型与综合项目 | [12](./12_Triton_Memory_Model_and_Debug.ipynb)、[13](./13_Triton_Llama3_Block_Project.ipynb)、[14](./14_Triton_Best_Practices_and_FAQ.md) | 3 |
+<a id="part-asset-overview-part-资产总览"></a>
+<a id="recommended-order-推荐顺序"></a>
 
 ## Learning Path | 学习路径
 
-Part 3 可以按多条入口理解：基础入门入口先把 Triton 编程模型和基础 kernel 立住；Attention 优先、推理优先和项目优先入口则可以从不同工程目标切入，最后都回到项目篇。
+| 学习组 | 能解释什么 |
+|:---|:---|
+| [3.1 编程模型与数据布局](./3_1.md) | Program、索引、掩码和步长怎样决定数据访问。 |
+| [3.2 常用算子与调优](./3_2.md) | 融合、归约和矩阵分块怎样改变数据搬运、计算与任务分配。 |
+| [3.3 Attention 与序列计算](./3_3.md) | 行归约与矩阵分块怎样用于 Attention、变长序列与 KV 寻址。 |
+| [3.4 量化与适配器内核](./3_4.md) | 权重、适配器与 KV 状态怎样进入推理计算，低比特表示对内核有什么要求。 |
+| [3.5 调试、编译与集成](./3_5.md) | 内核怎样编译和排查，如何接入 PyTorch 并在组件中复测。 |
 
-### Recommended Order | 推荐顺序
+3.1 的索引和布局能帮助理解后续内核。3.5 的[图捕获与版本复用](./21_Torch_Compile_Graph_Reuse.ipynb)可独立在 CPU 上运行，[编译产物与执行](./18_Triton_Compilation_Artifacts_and_Execution.ipynb)关注设备端代码。Attention 与推理内核所需的归约、矩阵分块或量化基础因案例而异。
 
-- 基础入门入口：先看 [3.1](./3_1.md) -> [3.2](./3_2.md)
-- Attention 优先入口：先看 [3.1](./3_1.md) -> [3.2](./3_2.md) -> [3.3](./3_3.md) -> [3.5](./3_5.md)
-- 推理优先入口：先看 [3.1](./3_1.md) -> [3.2](./3_2.md) -> [3.4](./3_4.md) -> [3.5](./3_5.md)
-- 项目优先入口：先看 [3.5](./3_5.md)，再回补 [3.1](./3_1.md)、[3.2](./3_2.md)、[3.3](./3_3.md)、[3.4](./3_4.md)
-- 系统学习：按 [3.1](./3_1.md) -> [3.2](./3_2.md) -> [3.3](./3_3.md) -> [3.4](./3_4.md) -> [3.5](./3_5.md) 顺序推进
+<a id="next-steps-后续衔接"></a>
 
-### Next Steps | 后续衔接
+## 与其他 Part 的关系
 
-- 基础认知层：先看 [3.1](./3_1.md)、[3.2](./3_2.md)，把 Triton 编程模型、Softmax 和设计模式先立住，再按需要进入 [3.3](./3_3.md)。
-- Attention 与推理层：先看 [3.3](./3_3.md)、[3.4](./3_4.md)，把 Attention 优化、量化和多 LoRA 的实现链路理顺，主要衔接后续项目篇。
-- 项目收口：最后看 [3.5](./3_5.md)，把调试、内存模型和综合项目串起来，并为 Part 4 的系统优化提供实现背景。
+[Part 02](../02_PyTorch_Algorithms/intro.md)用 PyTorch 说明算子的计算语义，[Part 04](../04_CUDA_and_System_Optimization/intro.md)进一步解释 CUDA 的线程协作、运行时与系统开销。各 Part 解决不同层次的问题，实际项目按瓶颈选择实现。
 
 ## Environment Notes | 环境说明
 
-- 整体定位：GPU-required
-- 这里只写 Part 级统一前提，不点到具体节号
-- 完整体验需要 NVIDIA GPU，推荐 Linux + CUDA + Triton
-- 少数 notebook 可能支持 CPU fallback 或仅用于阅读，但不构成第三部分的标准运行路径
+- **真实 kernel 执行：** 需要 NVIDIA GPU、CUDA 可用的 PyTorch 与 Triton；创建和预检见[算子优化实验 Quickstart](../topic_discussion/operator_optimization/quickstart.md)。
+- **CPU练习：** 21节独立观察真实FX图捕获与版本复用；其他页的CPU辅助逻辑按各页入口执行。CPU结果不代替GPU内核正确性或性能验证；GPU不可用时，目标kernel测试必须明确标记未运行。

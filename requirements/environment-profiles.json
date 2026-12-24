@@ -1,0 +1,741 @@
+{
+  "schema_version": "tutorial-environment-profiles/v1",
+  "profiles": {
+    "Q-CPU": {
+      "title": "量化 CPU 框架核对环境",
+      "purpose": "使用 TorchAO、LLM Compressor、compressed-tensors 与 HQQ 核对量化配置、状态转换和小模块数值语义",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/quantization-cpu.txt"
+      ],
+      "constraint_files": [
+        "requirements/quantization-cpu-constraints.txt"
+      ],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "transformers": "transformers",
+        "torchao": "torchao",
+        "llmcompressor": "llmcompressor",
+        "compressed_tensors": "compressed-tensors",
+        "hqq": "hqq"
+      },
+      "forbidden_distributions": [
+        "vllm",
+        "sglang",
+        "bitsandbytes",
+        "deepspeed"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": false
+      },
+      "evidence_scope": "cpu_framework_conformance",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#q-cpu",
+        "topic": "topic_discussion/quantization_compression/quickstart.md#q-cpu-quickstart"
+      }
+    },
+    "Q-CUDA-MECHANISM": {
+      "title": "量化机制单卡 GPU 环境",
+      "purpose": "运行量化机制页的真实层、校准、低精度执行和局部质量对照",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/torch-cu128.txt",
+        "requirements/quantization.txt"
+      ],
+      "constraint_files": [
+        "requirements/quantization-cu128-constraints.txt"
+      ],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "transformers": "transformers",
+        "torchao": "torchao",
+        "llmcompressor": "llmcompressor",
+        "compressed_tensors": "compressed-tensors",
+        "hqq": "hqq"
+      },
+      "forbidden_distributions": [
+        "vllm",
+        "sglang"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": true,
+        "minimum_memory_gb": 8,
+        "torch_cuda": "12.8",
+        "minimum_devices": 1
+      },
+      "evidence_scope": "local_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#q-cuda-mechanism",
+        "topic": "topic_discussion/quantization_compression/quickstart.md#q-cuda-mechanism-quickstart"
+      }
+    },
+    "PAR-CPU": {
+      "title": "通信与并行 CPU 框架核对环境",
+      "purpose": "使用 PyTorch Distributed、Gloo、DTensor 与 Pipeline API 核对多进程通信和切分机制",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/torch-cpu.txt"
+      ],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "nbformat": "nbformat"
+      },
+      "forbidden_distributions": [
+        "vllm",
+        "sglang",
+        "llmcompressor",
+        "bitsandbytes",
+        "deepspeed"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": false
+      },
+      "evidence_scope": "cpu_multiprocess_framework_conformance",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#par-cpu",
+        "topic": "topic_discussion/communication_parallelism/quickstart.md#par-cpu-quickstart"
+      }
+    },
+    "PAR-CUDA-MECHANISM": {
+      "title": "通信与并行双卡机制环境",
+      "purpose": "运行真实 NCCL collective、状态与张量切分、上下文交换、专家路由和副本负载机制实验",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/torch-cu128.txt",
+        "requirements/distributed.txt"
+      ],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "accelerate": "accelerate",
+        "torchmetrics": "torchmetrics",
+        "deepspeed": "deepspeed"
+      },
+      "forbidden_distributions": [
+        "vllm",
+        "sglang"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": true,
+        "minimum_memory_gb": 8,
+        "torch_cuda": "12.8",
+        "minimum_devices": 2
+      },
+      "evidence_scope": "multi_gpu_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#par-cuda-mechanism",
+        "topic": "topic_discussion/communication_parallelism/quickstart.md#par-cuda-mechanism-quickstart"
+      }
+    },
+    "ARCH-CUDA-MECHANISM": {
+      "title": "模型架构单卡机制环境",
+      "purpose": "运行注意力访问、递推状态、MLA 表示与混合记忆的单卡机制实验",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/torch-cu128.txt",
+        "requirements/architecture.txt"
+      ],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "transformers": "transformers",
+        "socksio": "socksio"
+      },
+      "forbidden_distributions": [
+        "vllm",
+        "sglang",
+        "llmcompressor"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": true,
+        "minimum_memory_gb": 8,
+        "torch_cuda": "12.8",
+        "minimum_devices": 1
+      },
+      "evidence_scope": "local_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#arch-cuda-mechanism",
+        "topic": "topic_discussion/llm_architecture_evolution/quickstart.md#arch-cuda-mechanism-quickstart"
+      }
+    },
+    "TRAIN-CPU": {
+      "title": "训练机制 CPU 框架核对环境",
+      "purpose": "使用 PyTorch、Transformers 与 Accelerate 核对反向传播、有效更新和训练状态机制",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/torch-cpu.txt",
+        "requirements/training-cpu.txt"
+      ],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "transformers": "transformers",
+        "accelerate": "accelerate",
+        "nbformat": "nbformat"
+      },
+      "forbidden_distributions": [
+        "vllm",
+        "sglang",
+        "llmcompressor",
+        "bitsandbytes",
+        "deepspeed"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": false
+      },
+      "evidence_scope": "cpu_framework_conformance",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#train-cpu",
+        "topic": "topic_discussion/backpropagation_training_mechanism/quickstart.md#train-cpu-quickstart"
+      }
+    },
+    "TRAIN-CUDA-MECHANISM": {
+      "title": "训练机制单卡 GPU 环境",
+      "purpose": "运行梯度累积、混合精度反向、激活检查点、激活卸载与训练状态峰值对照",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/torch-cu128.txt",
+        "requirements/training-mechanism.txt"
+      ],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "transformers": "transformers",
+        "socksio": "socksio"
+      },
+      "forbidden_distributions": [
+        "vllm",
+        "sglang",
+        "llmcompressor",
+        "deepspeed"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": true,
+        "minimum_memory_gb": 8,
+        "torch_cuda": "12.8",
+        "minimum_devices": 1
+      },
+      "evidence_scope": "local_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#train-cuda-mechanism",
+        "topic": "topic_discussion/backpropagation_training_mechanism/quickstart.md#train-cuda-mechanism-quickstart"
+      }
+    },
+    "PERF-CUDA-MECHANISM": {
+      "title": "性能机制单卡 GPU 环境",
+      "purpose": "运行性能机制单卡实验与 Part 05·03 综合项目；包含本项目配置核对所需的 PyYAML",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/torch-cu128.txt",
+        "requirements/profiling.txt"
+      ],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "tensorboard": "tensorboard",
+        "yaml": "PyYAML"
+      },
+      "forbidden_distributions": [
+        "vllm",
+        "sglang",
+        "llmcompressor",
+        "deepspeed"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": true,
+        "minimum_memory_gb": 8,
+        "torch_cuda": "12.8",
+        "minimum_devices": 1
+      },
+      "evidence_scope": "local_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#perf-cuda-mechanism",
+        "topic": "topic_discussion/performance_optimization/gpu_quickstart.md#perf-cuda-mechanism-quickstart"
+      }
+    },
+    "PERF-DELIVERY": {
+      "title": "性能优化交付控制环境",
+      "purpose": "核对独立性能项目的配对测量、候选组合、回归门槛与回滚证据并形成交付决策",
+      "python": {"minimum": "3.11", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/performance-delivery.txt"],
+      "constraint_files": [],
+      "required_modules": {
+        "jupyterlab": "jupyterlab", "ipykernel": "ipykernel", "yaml": "PyYAML", "psutil": "psutil"
+      },
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "deepspeed", "torchao"],
+      "isolation": {"require_clean_sys_path": true, "require_user_site_disabled": true, "require_project_runtime": true},
+      "gpu": {"required": false},
+      "evidence_scope": "integrated_system_evidence",
+      "documentation": {
+        "global": "topic_discussion/performance_optimization/experiment_assets.md",
+        "topic": "topic_discussion/performance_optimization/quickstart.md#perf-delivery-quickstart"
+      }
+    },
+    "INF-CUDA-MECHANISM": {
+      "title": "推理机制单卡 GPU 环境",
+      "purpose": "运行真实模型的迭代成本、执行分派、显存和局部延迟对照",
+      "python": {"minimum": "3.11", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/torch-cu128.txt", "requirements/inference-mechanism.txt"],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch", "jupyterlab": "jupyterlab", "ipykernel": "ipykernel",
+        "transformers": "transformers", "datasets": "datasets", "accelerate": "accelerate", "psutil": "psutil"
+      },
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "deepspeed"],
+      "isolation": {"require_clean_sys_path": true, "require_user_site_disabled": true, "require_project_runtime": true},
+      "gpu": {"required": true, "minimum_memory_gb": 8, "torch_cuda": "12.8", "minimum_devices": 1},
+      "evidence_scope": "local_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#inf-cuda-mechanism",
+        "topic": "topic_discussion/inference_optimization/quickstart.md#inf-cuda-mechanism-quickstart"
+      }
+    },
+    "BASE-CPU": {
+      "title": "基础机制练习环境",
+      "purpose": "运行 Part 00–02 的普通 PyTorch CPU 机制练习、题目与测试",
+      "python": {"minimum": "3.11", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/base.txt", "requirements/dev.txt", "requirements/torch-cpu.txt"],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch", "jupyterlab": "jupyterlab", "ipykernel": "ipykernel",
+        "transformers": "transformers", "numpy": "numpy", "nbformat": "nbformat", "pytest": "pytest"
+      },
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "bitsandbytes", "deepspeed"],
+      "isolation": {"require_clean_sys_path": true, "require_user_site_disabled": true, "require_project_runtime": true},
+      "gpu": {"required": false},
+      "evidence_scope": "cpu_mechanism_validation",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#base-cpu",
+        "topic": "docs/gpu_environment_assets.md#base-cpu"
+      }
+    },
+    "PT-CPU": {
+      "title": "后训练 CPU 机制环境",
+      "purpose": "使用 Datasets、PyTorch、Transformers、TRL、TorchRL 与 Gymnasium 核对后训练机制页的数据接口、目标函数和环境合同",
+      "python": {"minimum": "3.11", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/torch-cpu.txt", "requirements/reinforcement-learning.txt"],
+      "constraint_files": ["requirements/post-training-cpu-constraints.txt"],
+      "required_modules": {
+        "torch": "torch", "jupyterlab": "jupyterlab", "ipykernel": "ipykernel",
+        "transformers": "transformers", "datasets": "datasets", "accelerate": "accelerate",
+        "peft": "peft", "trl": "trl", "torchrl": "torchrl", "gymnasium": "gymnasium"
+      },
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "bitsandbytes", "deepspeed"],
+      "isolation": {"require_clean_sys_path": true, "require_user_site_disabled": true, "require_project_runtime": true},
+      "gpu": {"required": false},
+      "evidence_scope": "cpu_framework_conformance",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#pt-cpu",
+        "topic": "topic_discussion/post_training_optimization/quickstart.md#pt-cpu-quickstart"
+      }
+    },
+    "PT-SFT-CUDA": {
+      "title": "后训练 SFT 与 LoRA 单卡环境",
+      "purpose": "运行真实模型 SFT、LoRA 与训练产物交付的单卡受控实验",
+      "python": {"minimum": "3.11", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/torch-cu128.txt", "requirements/fine-tuning.txt"],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch", "jupyterlab": "jupyterlab", "ipykernel": "ipykernel",
+        "transformers": "transformers", "datasets": "datasets", "accelerate": "accelerate", "peft": "peft"
+      },
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "deepspeed"],
+      "isolation": {"require_clean_sys_path": true, "require_user_site_disabled": true, "require_project_runtime": true},
+      "gpu": {"required": true, "minimum_memory_gb": 8, "torch_cuda": "12.8", "minimum_devices": 1},
+      "evidence_scope": "training_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#pt-sft-cuda",
+        "topic": "topic_discussion/post_training_optimization/quickstart.md#pt-sft-cuda-quickstart"
+      }
+    },
+    "PT-RL-CUDA": {
+      "title": "后训练偏好与策略信号单卡机制环境",
+      "purpose": "运行奖励模型、DPO、GRPO 与奖励信号的真实模型配对机制实验",
+      "python": {"minimum": "3.11", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/torch-cu128.txt", "requirements/fine-tuning.txt"],
+      "constraint_files": ["requirements/post-training-cu128-constraints.txt"],
+      "required_modules": {
+        "torch": "torch", "jupyterlab": "jupyterlab", "ipykernel": "ipykernel",
+        "transformers": "transformers", "datasets": "datasets", "accelerate": "accelerate", "peft": "peft"
+      },
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "deepspeed"],
+      "isolation": {"require_clean_sys_path": true, "require_user_site_disabled": true, "require_project_runtime": true},
+      "gpu": {"required": true, "minimum_memory_gb": 8, "torch_cuda": "12.8", "minimum_devices": 1},
+      "evidence_scope": "training_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#pt-rl-cuda",
+        "topic": "topic_discussion/post_training_optimization/quickstart.md#pt-rl-cuda-quickstart"
+      }
+    },
+    "PT-QWEN3-CUDA": {
+      "title": "Qwen3-0.6B 单卡 RTX 5090 后训练环境",
+      "purpose": "在 Windows 单卡复现 X02 固定题单的后训练与评测",
+      "python": {"minimum": "3.12", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/torch-cu128.txt", "requirements/post-training-qwen3-cuda.txt"],
+      "constraint_files": [],
+      "required_modules": {"torch": "torch", "jupyterlab": "jupyterlab", "ipykernel": "ipykernel", "transformers": "transformers", "accelerate": "accelerate", "peft": "peft", "numpy": "numpy", "yaml": "PyYAML", "nbformat": "nbformat", "nbclient": "nbclient", "pandas": "pandas", "safetensors": "safetensors", "win32job": "pywin32"},
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "deepspeed"],
+      "isolation": {"require_clean_sys_path": true,"require_user_site_disabled": true,"require_project_runtime": false},
+      "gpu": {"required": true,"torch_cuda": "12.8", "minimum_devices": 1,"minimum_memory_gb": 28},
+      "evidence_scope": "single_gpu_post_training_delivery",
+      "documentation": {"global": "docs/gpu_environment_assets.md#pt-qwen3-cuda", "topic": "05_Integrated_Projects_and_Decisions/open_practice/X02_qwen3_post_training_cuda/docs/RUN.md"},
+      "exact_distribution_versions": {"torch": "2.11.0+cu128", "transformers": "5.5.4", "peft": "0.21.2"}
+    },
+    "PT-RL-ASCEND-910B2": {
+      "title": "后训练偏好与策略信号昇腾 910B2 单卡环境",
+      "purpose": "运行 Qwen3-0.6B 的 SFT、DPO、PPO、GRPO 和完整后训练链路",
+      "python": {"minimum": "3.12", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/post-training-ascend-910b2.txt"],
+      "constraint_files": [],
+      "required_modules": {"torch": "torch", "torch_npu": "torch-npu", "jupyterlab": "jupyterlab", "ipykernel": "ipykernel", "transformers": "transformers", "accelerate": "accelerate", "peft": "peft", "numpy": "numpy", "yaml": "PyYAML", "nbformat": "nbformat", "nbclient": "nbclient", "pandas": "pandas", "safetensors": "safetensors"},
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "deepspeed"],
+      "isolation": {"require_clean_sys_path": true,"require_user_site_disabled": true,"require_project_runtime": false},
+      "gpu": {"required": false},
+      "accelerator": {"kind": "ascend", "model": "910B2", "devices": 1,"native_bf16": true},
+      "evidence_scope": "single_npu_post_training_delivery",
+      "documentation": {"global": "docs/gpu_environment_assets.md#pt-rl-ascend-910b2", "topic": "05_Integrated_Projects_and_Decisions/open_practice/X03_qwen3_post_training_ascend_910b2/docs/RUN.md"},
+      "exact_distribution_versions": {"torch": "2.10.0+cpu", "torch-npu": "2.10.0", "transformers": "5.5.4", "peft": "0.21.2"}
+    },
+    "PT-VERL-CUDA": {
+      "title": "后训练 verl 单卡系统机制环境",
+      "purpose": "核对轨迹行为偏离、准入过滤、生成—更新阶段耗时和 KV Cache 驻留路径",
+      "python": {"minimum": "3.12", "maximum_exclusive": "3.13"},
+      "external_manager": {
+        "kind": "uv_lock",
+        "repository": "https://github.com/verl-project/verl.git",
+        "tag": "v0.9.1",
+        "commit": "1876b06d0a3e4e71e06230be10af14492ca8a75b",
+        "python": "3.12",
+        "extras": ["vllm"]
+      },
+      "requirements": [],
+      "constraint_files": [],
+      "required_modules": {
+        "torch": "torch", "verl": "verl", "vllm": "vllm", "ray": "ray"
+      },
+      "exact_distribution_versions": {
+        "vllm": "0.24.0"
+      },
+      "allowed_pip_check_issues": [
+        "The package `mistral-common` requires `numpy>=1.25,<2.4 ; python_full_version < '3.13'`, but `2.4.6` is installed"
+      ],
+      "forbidden_distributions": [],
+      "isolation": {"require_clean_sys_path": true, "require_user_site_disabled": true, "require_project_runtime": false},
+      "gpu": {"required": true, "minimum_memory_gb": 10, "torch_cuda": "13.0", "minimum_devices": 1},
+      "evidence_scope": "single_gpu_colocated_rl_system_mechanism",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#pt-verl-cuda",
+        "topic": "topic_discussion/post_training_optimization/quickstart.md#pt-verl-cuda-quickstart"
+      }
+    },
+    "PT-DISTILL-CUDA": {
+      "title": "教师—学生蒸馏单卡环境",
+      "purpose": "运行学生基线、固定轨迹 KD 与 TRL on-policy distillation 的单卡配对实验",
+      "python": {"minimum": "3.11", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/torch-cu128.txt", "requirements/distillation.txt"],
+      "constraint_files": ["requirements/distillation-cu128-constraints.txt"],
+      "required_modules": {
+        "torch": "torch", "jupyterlab": "jupyterlab", "ipykernel": "ipykernel",
+        "transformers": "transformers", "datasets": "datasets", "accelerate": "accelerate",
+        "peft": "peft", "trl": "trl"
+      },
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "bitsandbytes", "deepspeed"],
+      "isolation": {"require_clean_sys_path": true, "require_user_site_disabled": true, "require_project_runtime": true},
+      "gpu": {"required": true, "minimum_memory_gb": 10, "torch_cuda": "12.8", "minimum_devices": 1},
+      "evidence_scope": "distillation_project_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#pt-distill-cuda",
+        "topic": "topic_discussion/post_training_optimization/quickstart.md#pt-distill-cuda-quickstart"
+      }
+    },
+    "PT-DELIVERY-CUDA": {
+      "title": "后训练综合交付单卡环境",
+      "purpose": "保留供历史候选冻结复测方案使用；当前 Part 05 MiniMind 独立后训练项目使用 PT-SFT-CUDA，不读取 Part 02 生命周期交接清单",
+      "python": {"minimum": "3.11", "maximum_exclusive": "3.13"},
+      "requirements": ["requirements/torch-cu128.txt", "requirements/post-training-delivery.txt"],
+      "constraint_files": ["requirements/post-training-cu128-constraints.txt"],
+      "required_modules": {
+        "torch": "torch", "jupyterlab": "jupyterlab", "ipykernel": "ipykernel",
+        "transformers": "transformers", "datasets": "datasets", "accelerate": "accelerate", "peft": "peft"
+      },
+      "forbidden_distributions": ["vllm", "sglang", "llmcompressor", "deepspeed"],
+      "isolation": {"require_clean_sys_path": true, "require_user_site_disabled": true, "require_project_runtime": true},
+      "gpu": {"required": true, "minimum_memory_gb": 8, "torch_cuda": "12.8", "minimum_devices": 1},
+      "evidence_scope": "integrated_system_evidence",
+      "documentation": {
+        "global": "topic_discussion/post_training_optimization/quickstart.md#pt-delivery-cuda-quickstart",
+        "topic": "topic_discussion/post_training_optimization/quickstart.md#pt-delivery-cuda-quickstart"
+      }
+    },
+    "Q-QLORA": {
+      "title": "QLoRA 单卡 GPU 环境",
+      "purpose": "运行 BF16 LoRA 与 bitsandbytes NF4 QLoRA 的配对训练、质量比较和 adapter 交付",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/torch-cu128.txt",
+        "requirements/qlora.txt"
+      ],
+      "constraint_files": [
+        "requirements/qlora-cu128-constraints.txt"
+      ],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "transformers": "transformers",
+        "datasets": "datasets",
+        "accelerate": "accelerate",
+        "peft": "peft",
+        "bitsandbytes": "bitsandbytes"
+      },
+      "forbidden_distributions": [
+        "vllm",
+        "sglang",
+        "llmcompressor"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": true,
+        "minimum_memory_gb": 8,
+        "torch_cuda": "12.8",
+        "minimum_devices": 1
+      },
+      "evidence_scope": "local_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#q-qlora",
+        "topic": "topic_discussion/quantization_compression/quickstart.md#q-qlora-quickstart"
+      }
+    },
+    "INF-VLLM-SPEC025": {
+      "title": "vLLM 0.25.1 CUDA 12.9 投机解码选型环境",
+      "purpose": "运行 N-gram、MTP、EAGLE、DFlash 与 DSpark 的同目标配对选型实验",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/inference-vllm-spec025.txt"
+      ],
+      "constraint_files": [
+        "requirements/inference-vllm-spec025-constraints.txt"
+      ],
+      "exact_distribution_versions": {
+        "vllm": "0.25.1+cu129"
+      },
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "transformers": "transformers",
+        "vllm": "vllm",
+        "httpx": "httpx"
+      },
+      "forbidden_distributions": [
+        "sglang",
+        "llmcompressor",
+        "torchao",
+        "deepspeed"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": true,
+        "minimum_memory_gb": 8,
+        "minimum_devices": 1,
+        "torch_cuda": "12.9",
+        "torch_version": "2.11.0+cu129"
+      },
+      "evidence_scope": "local_backend_mechanism_selection",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#inf-vllm-spec025",
+        "topic": "topic_discussion/inference_optimization/quickstart.md#inf-vllm-spec025-quickstart"
+      }
+    },
+    "INF-VLLM-MTP": {
+      "title": "vLLM 原生 MTP CUDA 12.9 单卡机制环境",
+      "purpose": "使用固定 CUDA 12.9 后端运行同一原生 MTP checkpoint 的 target-only 与 MTP-1 配对实验",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/inference-vllm-mtp.txt"
+      ],
+      "constraint_files": [
+        "requirements/inference-vllm-mtp-constraints.txt"
+      ],
+      "exact_distribution_versions": {
+        "vllm": "0.31.0+cu129"
+      },
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "transformers": "transformers",
+        "vllm": "vllm",
+        "httpx": "httpx"
+      },
+      "forbidden_distributions": [
+        "sglang",
+        "llmcompressor",
+        "torchao",
+        "deepspeed"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": true,
+        "minimum_memory_gb": 8,
+        "minimum_devices": 1,
+        "torch_cuda": "12.9",
+        "torch_version": "2.13.0+cu129"
+      },
+      "evidence_scope": "local_backend_mechanism_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#inf-vllm-mtp",
+        "topic": "topic_discussion/inference_optimization/quickstart.md#inf-vllm-mtp-quickstart"
+      }
+    },
+    "INF-VLLM-011-CU128": {
+      "title": "vLLM 0.11 CUDA 12.8 服务环境",
+      "purpose": "运行 Part 02 推理项目和 Part 05 服务交付；同一环境启动后端、发送请求并核对结果",
+      "python": {
+        "minimum": "3.11",
+        "maximum_exclusive": "3.13"
+      },
+      "requirements": [
+        "requirements/inference-vllm.txt"
+      ],
+      "constraint_files": [
+        "requirements/inference-vllm-cu128-constraints.txt"
+      ],
+      "required_modules": {
+        "torch": "torch",
+        "jupyterlab": "jupyterlab",
+        "ipykernel": "ipykernel",
+        "transformers": "transformers",
+        "vllm": "vllm",
+        "xformers": "xformers",
+        "yaml": "PyYAML",
+        "compressed_tensors": "compressed-tensors"
+      },
+      "forbidden_distributions": [
+        "llmcompressor",
+        "torchao",
+        "hqq",
+        "auto-round",
+        "sglang"
+      ],
+      "isolation": {
+        "require_clean_sys_path": true,
+        "require_user_site_disabled": true,
+        "require_project_runtime": true
+      },
+      "gpu": {
+        "required": true,
+        "minimum_memory_gb": 8,
+        "torch_cuda": "12.8",
+        "minimum_devices": 1
+      },
+      "evidence_scope": "backend_benchmark",
+      "documentation": {
+        "global": "docs/gpu_environment_assets.md#inf-vllm-011-cu128",
+        "topic": "topic_discussion/inference_optimization/intro.md"
+      }
+    }
+  }
+}

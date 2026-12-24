@@ -1,5 +1,7 @@
 import DefaultTheme from 'vitepress/theme'
 import './custom.css'
+import TutorialLocation from './TutorialLocation.vue'
+import TaskReturnLink from './TaskReturnLink.vue'
 import { h, nextTick, onMounted, watch } from 'vue'
 import type { Theme } from 'vitepress'
 import Giscus from '@giscus/vue'
@@ -20,6 +22,7 @@ export default {
   extends: DefaultTheme,
   enhanceApp({ app }) {
     app.component('vImageViewer', vImageViewer);
+    app.component('TutorialLocation', TutorialLocation)
   },
   setup() {
     const route = useRoute();
@@ -37,20 +40,28 @@ export default {
   },
   Layout: () => {
     return h(DefaultTheme.Layout, null, {
-      'doc-after': () => h(Giscus, {
-        repo: "datawhalechina/llm-algo-leetcode",
-        repoId: "R_kgDOR3M84w",
-        category: "Tutorial Comments",
-        categoryId: "DIC_kwDOR3M8484C_J6S",
-        mapping: "title",
-        strict: "0",
-        reactionsEnabled: "1",
-        emitMetadata: "0",
-        inputPosition: "top",
-        theme: 'preferred_color_scheme',
-        lang: "zh-CN",
-        loading: "lazy"
-      })
+      'nav-bar-title-after': () => h('span', { class: 'tutorial-brand' }, [
+        h('span', { class: 'tutorial-brand-name' }, '模型之下'),
+        h('span', { class: 'tutorial-brand-repo', lang: 'en' }, 'hugging-infra'),
+      ]),
+      'nav-bar-content-after': () => h(TaskReturnLink),
+      'doc-after': () => [
+        h(TaskReturnLink, { atEnd: true }),
+        h(Giscus, {
+          repo: "datawhalechina/llm-algo-leetcode",
+          repoId: "R_kgDOR3M84w",
+          category: "Tutorial Comments",
+          categoryId: "DIC_kwDOR3M8484C_J6S",
+          mapping: "title",
+          strict: "0",
+          reactionsEnabled: "1",
+          emitMetadata: "0",
+          inputPosition: "top",
+          theme: 'preferred_color_scheme',
+          lang: "zh-CN",
+          loading: "lazy"
+        }),
+      ],
     })
   }
 } satisfies Theme

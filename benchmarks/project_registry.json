@@ -1,0 +1,8 @@
+{
+  "schema_version": "project-registry-index/v1",
+  "description": "Entry point for project registries, split by tutorial part.",
+  "sources": [
+    "project_registry/part02.json",
+    "project_registry/part05.json"
+  ]
+}

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="600" viewBox="0 0 1280 600" role="img" aria-labelledby="title desc">
+<title id="title">训练控制：微批次、有效更新与跳步</title>
+<desc id="desc">成功更新才推进有效更新计数与学习率；日志同时记录成功、跳步及检查点状态。</desc>
+<defs>
+<marker id="flow" markerWidth="10" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker>
+<marker id="feedback" markerWidth="10" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#0284C7"/></marker>
+<marker id="constraint" markerWidth="10" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#D97706"/></marker>
+<marker id="failure" markerWidth="10" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#DC2626"/></marker>
+<marker id="gradient" markerWidth="10" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#9333EA"/></marker>
+<style>text{font-family:"Noto Sans CJK SC",sans-serif;fill:#334155}.title{font-size:27px;font-weight:700;fill:#172033}.sub{font-size:15px;fill:#475569}.head{font-size:17px;font-weight:700;fill:#172033}.body{font-size:15px}.label{font-size:14px;fill:#475569}</style>
+</defs>
+<rect width="1280" height="600" fill="#F8FAFC" data-layout-role="decoration"/>
+<rect x="28" y="24" width="1224" height="552" rx="24" fill="white" stroke="#CBD5E1" data-layout-role="panel"/>
+<text x="60" y="69" class="title">训练控制：微批次、有效更新与跳步</text>
+<text x="60" y="101" class="sub">成功更新才推进有效更新计数与学习率；日志同时记录成功、跳步及检查点状态。</text>
+<rect id="micro" x="60" y="155" width="230" height="110" rx="14" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="80" y="187" class="head">微批次计算</text>
+<text x="80" y="215" class="body">前向、损失与反向</text>
+<text x="80" y="240" class="body">累积本窗口有效监督数</text>
+<rect id="window" x="350" y="155" width="230" height="110" rx="14" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="370" y="187" class="head">累积窗口结束</text>
+<text x="370" y="215" class="body">按约定分母归约梯度</text>
+<text x="370" y="240" class="body">使用梯度缩放时先反缩放</text>
+<rect id="finite" x="640" y="155" width="230" height="110" rx="14" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="660" y="187" class="head">梯度有限值检查</text>
+<text x="660" y="215" class="body">有限：按约定裁剪</text>
+<text x="660" y="240" class="body">异常：跳过参数更新</text>
+<rect id="update" x="930" y="155" width="290" height="110" rx="14" fill="#DCFCE7" stroke="#16A34A" stroke-width="2"/>
+<text x="950" y="187" class="head">成功更新</text>
+<text x="950" y="215" class="body">更新参数与优化器状态</text>
+<text x="950" y="240" class="body">推进有效更新计数和学习率</text>
+<rect id="skip" x="640" y="365" width="230" height="110" rx="14" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="660" y="397" class="head">异常跳步</text>
+<text x="660" y="425" class="body">参数与有效更新计数不变</text>
+<text x="660" y="450" class="body">按机制调整损失缩放</text>
+<rect id="record" x="930" y="365" width="290" height="110" rx="14" fill="#F3E8FF" stroke="#9333EA" stroke-width="2"/>
+<text x="950" y="397" class="head">日志与可恢复状态</text>
+<text x="950" y="425" class="body">按计划验证与保存检查点</text>
+<text x="950" y="450" class="body">记录成功、跳步及数据游标</text>
+<rect id="next" x="350" y="365" width="230" height="110" rx="14" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="370" y="397" class="head">下一累积窗口</text>
+<text x="370" y="425" class="body">按策略清理梯度</text>
+<text x="370" y="450" class="body">继续读取数据</text>
+<path data-source="micro" data-target="window" d="M290 210H350" fill="none" stroke="#475569" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#flow)"/>
+<path data-source="window" data-target="finite" d="M580 210H640" fill="none" stroke="#475569" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#flow)"/>
+<path data-source="update" data-target="record" d="M1075 265V365" fill="none" stroke="#475569" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#flow)"/>
+<path data-source="finite" data-target="update" d="M870 210H930" fill="none" stroke="#475569" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#flow)"/>
+<text x="883" y="195" class="label">有限</text>
+<path data-source="finite" data-target="skip" d="M755 265V365" fill="none" stroke="#DC2626" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#failure)"/>
+<text x="770" y="320" class="label">异常</text>
+<path data-source="skip" data-target="record" d="M870 420H930" fill="none" stroke="#DC2626" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#failure)"/>
+<path data-source="record" data-target="next" d="M1075 475V525H465V475" fill="none" stroke="#475569" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#flow)"/>
+<text x="710" y="516" class="label">窗口结束</text>
+<path data-source="next" data-target="micro" d="M350 420H175V265" fill="none" stroke="#0284C7" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#feedback)" stroke-dasharray="7 5"/>
+<text x="210" y="405" class="label">继续</text>
+</svg>

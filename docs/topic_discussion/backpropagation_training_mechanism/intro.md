@@ -1,40 +1,21 @@
 # 反向传播与训练机制（Backpropagation and Training Mechanics）
 
-> 专题类型：基础支撑　主服务目标：计算图与训练状态理解
+一次训练更新涉及计算图、梯度和多种训练状态。Task 0–3 解释信号怎样从损失传到参数，Task 4–6 关注训练状态怎样占用显存，以及怎样验证重算或搬运的代价。
 
-## 专题定位与 Infra 层定位
+## 学习路线
 
-本专题串起训练机制主线：先看梯度怎么沿计算图回传，再看 attention backward、loss 对齐、activation 保存、checkpointing、offload 和梯度累积怎样一起影响训练节奏与显存代价。它主要连接 Infra-L2–Infra-L3：Infra-L2 解释算子、kernel 和自动求导如何执行，Infra-L3 解释框架如何构建计算图、保存 activation 并调度 backward；Infra-L1 的显存容量与带宽是边界，checkpoint、offload 和梯度累积是跨层策略。
+| 任务 | 要理解的问题 | 学习入口 |
+| --- | --- | --- |
+| Task 0 | 参数如何经过前向传播、损失、反向传播和更新形成一次完整训练闭环？ | [一次训练更新](/learn/backpropagation-training-mechanism/task-0.html) |
+| Task 1 | 自动求导如何沿计算图传播上游梯度，计算图在何处被保留、累积或切断？ | [计算图与梯度边界](/learn/backpropagation-training-mechanism/task-1.html) |
+| Task 2 | 激活、损失、Attention 与残差路径分别依赖哪些前向状态？ | [Transformer 局部反向](/learn/backpropagation-training-mechanism/task-2.html) |
+| Task 3 | 损失归约、微批次、混合精度与更新时钟如何共同决定一次有效更新？ | [损失归约与有效更新](/learn/backpropagation-training-mechanism/task-3.html) |
+| Task 4 | 参数、梯度、优化器状态、激活和工作区在何时产生、驻留、消费与释放？ | [训练状态与显存峰值](/learn/backpropagation-training-mechanism/task-4.html) |
+| Task 5 | 激活检查点和卸载分别改变什么状态，代价由计算还是传输承担？ | [激活重算与卸载](/learn/backpropagation-training-mechanism/task-5.html) |
+| Task 6 | 梯度和更新语义成立后，如何判断候选策略既正确又值得采用？ | [正确性与性能验证](/learn/backpropagation-training-mechanism/task-6.html) |
 
-因此，学习者需要同时看计算、内存和通信代价，而不是把本专题当作独立优化方案。若问题进入 SFT、LoRA 或训练项目交付，应转到监督微调与训练工程；若重点是显存预算和策略选型，应转到显存优化。
+## 按需查阅
 
-## 推荐入口
+[问题链](./walkthrough.md)串起正文中的机制。[判断手册](./casebook.md)按常见现象整理排查线索。[实验资产表](./experiment_assets.md)汇总运行环境、样本和结果位置。[实验准备](./quickstart.md)说明运行前的环境检查。
 
-推荐把本专题作为 [监督微调与训练工程](../fine_tuning_training/intro.md) 或 [显存优化](../memory_performance_tuning/intro.md) 的机制桥接。需要理解训练为什么变慢、爆显存或必须做 checkpointing 时，再进入对应的 Task，而不是把本专题当作独立项目线顺序完成。
-
-## 前置阅读
-
-建议先具备 PyTorch 张量与自动求导基础；如果要进入 attention backward、checkpointing 或 offload，可按 [Part 02 · 17 自动求导基础](../../02_PyTorch_Algorithms/17_Autograd_Basics.md) → [Part 02 · 18 激活与损失反向传播](../../02_PyTorch_Algorithms/18_Activation_and_Loss_Backward.md) → [Part 02 · 19 激活检查点](../../02_PyTorch_Algorithms/19_Activation_Checkpointing_and_Activation_Offload.md) → [Part 02 · 42 激活 Offload](../../02_PyTorch_Algorithms/42_Activation_Offload.md) 回看来源 Notebook。
-
-## 主学习线
-
-`Task1-5` 是学习路线，指向 Part 02 的具体小节和项目；最后一列对应专题正文页，图册作为补充阅读。
-
-| Task | 学习内容 | 主学习线 | 专题正文 |
-|:---|:---|:---|:---|
-| Task1 | backward 总览与计算图 | [Part 02 · 17 自动微分基础](../../02_PyTorch_Algorithms/17_Autograd_Basics.md) | [01 反向传播与计算图](./01_backpropagation_and_graph.md) |
-| Task2 | autograd 与 attention backward | [Part 02 · 17 自动微分基础](../../02_PyTorch_Algorithms/17_Autograd_Basics.md) → [Part 02 · 18 激活与损失反向传播](../../02_PyTorch_Algorithms/18_Activation_and_Loss_Backward.md) | [02 自动微分与 Attention 反向传播](./02_autograd_and_attention_backward.md) |
-| Task3 | loss 对齐与显存账本 | [Part 02 · 18 激活与损失反向传播](../../02_PyTorch_Algorithms/18_Activation_and_Loss_Backward.md) | [03 损失对齐与显存账本](./03_loss_alignment_memory_ledger.md) |
-| Task4 | checkpointing 与 offload | [Part 02 · 19 激活检查点](../../02_PyTorch_Algorithms/19_Activation_Checkpointing_and_Activation_Offload.md) → [Part 02 · 42 激活 Offload](../../02_PyTorch_Algorithms/42_Activation_Offload.md) | [04 Checkpointing 与 Offload](./04_checkpointing_and_offload.md) |
-| Task5 | 梯度累积、训练闭环与 profiling | [Part 02 · 12 梯度累积](../../02_PyTorch_Algorithms/12_Gradient_Accumulation.md) → [Part 02 · 73 训练性能分析](../../02_PyTorch_Algorithms/73_Training_Performance_Analysis.md) → [Part 02 · 74 Profiling 驱动的端到端优化](../../02_PyTorch_Algorithms/74_Profiling_Driven_End_to_End_Optimization.md) | [05 梯度累积、决策与性能分析](./05_accumulation_decision_profiling.md) |
-
-## 正文与跳转
-
-先按上面的 `Task1-5` 走 notebook 主线；遇到“梯度到底怎么回去”“为什么 activation 要保存”“checkpointing 和 offload 本质差别是什么”时，再回来看对应的专题正文。想看汇总版就进 [反向传播与训练机制正文](./casebook.md)，想按连续故事线走一遍就进 [反向传播与训练机制深入阅读](./walkthrough.md)。工具层补充放在 [训练工具桥](./training_tooling_bridge.md)，图册补充放在 [06 视觉资产](./06_visual_assets.md)。
-
-如果问题已经跨到别的专题：
-[监督微调与训练工程](../fine_tuning_training/intro.md) 负责训练闭环与项目交付，[显存优化](../memory_performance_tuning/intro.md) 负责训练侧显存 trade-off，[性能分析](../profiling/intro.md) 负责证据链与热点定位。
-
-## 环境与验证
-
-计算图、loss 和小规模 backward 实验通常可用 CPU；长序列、checkpoint/offload 和真实训练性能比较建议使用 GPU。验证时应区分数值正确性、峰值显存和 step time，不能把单项指标改善直接当成整体优化结论。
+[训练机制路线图](/topic_discussion/backpropagation_training_mechanism/backprop_training_roadmap.svg) · [梯度与训练状态知识图](/topic_discussion/backpropagation_training_mechanism/backprop_training_knowledge_map.svg)。

@@ -1,66 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620">
-  <defs>
-    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
-      <path d="M0,0 L10,3 L0,6 Z" fill="#52606d"/>
-    </marker>
-    <style>
-      .title{font:700 28px sans-serif;fill:#172b4d}
-      .section{font:700 20px sans-serif;fill:#172b4d}
-      .label{font:600 17px sans-serif;fill:#172b4d}
-      .small{font:15px sans-serif;fill:#344563}
-      .box{stroke:#52606d;stroke-width:2;rx:12}
-      .arrow{stroke:#52606d;stroke-width:2.5;fill:none;marker-end:url(#arrow)}
-    </style>
-  </defs>
-  <rect width="1200" height="620" fill="#f7f9fc"/>
-  <text x="600" y="42" text-anchor="middle" class="title">前缀缓存评估：从请求复用到部署判断</text>
-
-  <text x="180" y="95" text-anchor="middle" class="section">请求 workload</text>
-  <text x="500" y="95" text-anchor="middle" class="section">前缀复用机制</text>
-  <text x="820" y="95" text-anchor="middle" class="section">缓存策略</text>
-  <text x="1060" y="95" text-anchor="middle" class="section">可观测证据</text>
-
-  <rect x="45" y="140" width="270" height="82" class="box" fill="#e7f0ff"/>
-  <text x="180" y="173" text-anchor="middle" class="label">共享前缀请求</text>
-  <text x="180" y="201" text-anchor="middle" class="small">system prompt、历史上下文</text>
-
-  <rect x="45" y="285" width="270" height="82" class="box" fill="#e7f0ff"/>
-  <text x="180" y="318" text-anchor="middle" class="label">输入与生成负载</text>
-  <text x="180" y="346" text-anchor="middle" class="small">长度、并发、后缀分布</text>
-
-  <rect x="365" y="140" width="270" height="82" class="box" fill="#fff3d6"/>
-  <text x="500" y="173" text-anchor="middle" class="label">最长前缀匹配</text>
-  <text x="500" y="201" text-anchor="middle" class="small">命中长度与可复用状态</text>
-
-  <rect x="365" y="285" width="270" height="82" class="box" fill="#fff3d6"/>
-  <text x="500" y="318" text-anchor="middle" class="label">未命中后缀</text>
-  <text x="500" y="346" text-anchor="middle" class="small">继续 Prefill 或分块处理</text>
-
-  <rect x="685" y="140" width="270" height="82" class="box" fill="#e3fcef"/>
-  <text x="820" y="173" text-anchor="middle" class="label">缓存开关与策略</text>
-  <text x="820" y="201" text-anchor="middle" class="small">cache off、prefix cache</text>
-
-  <rect x="685" y="285" width="270" height="82" class="box" fill="#e3fcef"/>
-  <text x="820" y="318" text-anchor="middle" class="label">容量与失效管理</text>
-  <text x="820" y="346" text-anchor="middle" class="small">blocks、淘汰、维护开销</text>
-
-  <rect x="995" y="140" width="160" height="82" class="box" fill="#f0e8ff"/>
-  <text x="1075" y="173" text-anchor="middle" class="label">复用证据</text>
-  <text x="1075" y="201" text-anchor="middle" class="small">命中率、复用 token</text>
-
-  <rect x="995" y="285" width="160" height="82" class="box" fill="#f0e8ff"/>
-  <text x="1075" y="318" text-anchor="middle" class="label">服务结果</text>
-  <text x="1075" y="346" text-anchor="middle" class="small">TTFT、吞吐、显存</text>
-
-  <path d="M315 181 L365 181" class="arrow"/>
-  <path d="M315 326 L365 326" class="arrow"/>
-  <path d="M500 222 L500 285" class="arrow"/>
-  <path d="M635 181 L685 181" class="arrow"/>
-  <path d="M635 326 L685 326" class="arrow"/>
-  <path d="M820 222 L820 285" class="arrow"/>
-  <path d="M955 181 L995 181" class="arrow"/>
-  <path d="M955 326 L995 326" class="arrow"/>
-  <path d="M820 367 C820 455 500 455 500 367" class="arrow"/>
-  <text x="660" y="478" text-anchor="middle" class="small">策略改变 → 重新观察命中与服务代价</text>
-
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="470" viewBox="0 0 1500 470" role="img" aria-labelledby="title desc">
+<title id="title">相同历史前缀决定哪些 KV 可以复用</title><desc id="desc">核对命名空间后匹配从开头连续命中的完整块；命中状态与重新计算的后缀共同支持后续生成。空闲容量决定新块怎样保留。</desc>
+<defs><marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#52657a"/></marker>
+<style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-size:15px;font-weight:400;fill:#334e68}.title{font-size:25px;font-weight:700;fill:#18324b}.h{font-size:18px;font-weight:600;fill:#18324b}.small{font-size:14px}.edge{fill:none;stroke:#52657a;stroke-width:2.5;marker-end:url(#arrow)}.feedback{fill:none;stroke:#7657a5;stroke-width:2;stroke-dasharray:7 5;marker-end:url(#arrow)}</style></defs>
+<rect width="1500" height="470" fill="#f8fafc"/><text x="750" y="42" text-anchor="middle" class="title">相同历史前缀决定哪些 KV 可以复用</text>
+<rect x="35" y="115" width="220" height="100" rx="14" fill="#e8f1fb" stroke="#3f78a8" stroke-width="2"/><text x="145" y="150" text-anchor="middle" class="h">共享前缀请求</text><text x="145" y="180" text-anchor="middle">相同开头词元</text>
+<rect x="305" y="115" width="220" height="100" rx="14" fill="#fff3df" stroke="#b7791f" stroke-width="2"/><text x="415" y="150" text-anchor="middle" class="h">核对命名空间</text><text x="415" y="180" text-anchor="middle">权重、模板、位置等</text>
+<rect x="575" y="115" width="270" height="100" rx="14" fill="#e8f6f1" stroke="#3f8b72" stroke-width="2"/><text x="710" y="150" text-anchor="middle" class="h">匹配连续完整前缀</text><text x="710" y="180" text-anchor="middle">首个未命中处停止</text>
+<rect x="895" y="115" width="250" height="100" rx="14" fill="#e8f6f1" stroke="#3f8b72" stroke-width="2"/><text x="1020" y="150" text-anchor="middle" class="h">复用已命中状态</text><text x="1020" y="180" text-anchor="middle">省去对应位置的预填充</text>
+<rect x="1200" y="115" width="255" height="100" rx="14" fill="#f1edfb" stroke="#7657a5" stroke-width="2"/><text x="1327.5" y="150" text-anchor="middle" class="h">继续生成</text><text x="1327.5" y="180" text-anchor="middle">结合历史 KV 与新状态</text>
+<path d="M255 165H305" class="edge"/>
+<path d="M525 165H575" class="edge"/>
+<path d="M845 165H895" class="edge"/>
+<path d="M1145 165H1200" class="edge"/>
+<rect x="575" y="310" width="270" height="100" rx="14" fill="#fff3df" stroke="#b7791f" stroke-width="2"/><text x="710" y="345" text-anchor="middle" class="h">预填充未命中后缀</text><text x="710" y="375" text-anchor="middle">生成本次新增 KV</text>
+<rect x="895" y="310" width="250" height="100" rx="14" fill="#f1edfb" stroke="#7657a5" stroke-width="2"/><text x="1020" y="345" text-anchor="middle" class="h">保留可复用新块</text><text x="1020" y="375" text-anchor="middle">受物理容量与引用约束</text>
+<rect x="35" y="310" width="490" height="100" rx="14" fill="#e8f1fb" stroke="#3f78a8" stroke-width="2"/><text x="280" y="345" text-anchor="middle" class="h">每块 2 个词元的例子</text><text x="280" y="375" text-anchor="middle">旧 [9,9,5,6] 与新 [1,2,5,6] 的末块历史不同</text>
+<path d="M710 215V310" class="edge"/>
+<path d="M845 360H895" class="edge"/>
+<path d="M845 335H865V270H1327V215" class="edge"/>
+<text x="1100" y="260" text-anchor="middle" class="small">新状态参与当前生成</text>
+<path d="M1145 385H1480V80H710V115" class="feedback"/>
+<text x="1060" y="70" text-anchor="middle" class="small">保留的新块供后续请求匹配</text>
+<text x="865" y="450" text-anchor="middle" class="small">保留新块前核对容量；需要时回收可安全释放的旧块</text>
 </svg>

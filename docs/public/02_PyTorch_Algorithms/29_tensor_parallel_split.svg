@@ -1,12 +1,48 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 560" role="img" aria-labelledby="title desc">
-<title id="title">Tensor Parallelism 的列切分与行切分</title><desc id="desc">Column Parallel 产生分片输出并聚合，Row Parallel 产生局部结果并通过 All-Reduce 求和。</desc>
-<defs><linearGradient id="bg" x1="0" x2="1"><stop stop-color="#f8fafc"/><stop offset="1" stop-color="#eef2ff"/></linearGradient><style>
-.title{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:28px;font-weight:700;fill:#0f172a}.sub{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:15px;font-weight:500;fill:#475569}.label{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:18px;font-weight:700;fill:#111827}.small{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:13px;font-weight:500;fill:#334155}.box{stroke-width:3;rx:16;ry:16}.flow{stroke:#475569;stroke-width:4;fill:none;marker-end:url(#arrow)}</style><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker></defs>
-<rect width="1500" height="560" fill="url(#bg)"/><text x="60" y="54" class="title">Tensor Parallelism：权重切分决定通信位置</text><text x="60" y="82" class="sub">列切分拼接输出，行切分求和局部结果；两层组合可以减少中间通信</text>
-<rect x="80" y="215" width="190" height="100" class="box" fill="#fff7ed" stroke="#f59e0b"/><text x="175" y="255" text-anchor="middle" class="label">输入 X</text><text x="175" y="285" text-anchor="middle" class="small">完整或局部特征</text>
-<rect x="370" y="130" width="260" height="120" class="box" fill="#eff6ff" stroke="#3b82f6"/><text x="500" y="175" text-anchor="middle" class="label">Column Parallel</text><text x="500" y="205" text-anchor="middle" class="small">切权重列 → 局部输出</text><text x="500" y="230" text-anchor="middle" class="small">需要 All-Gather</text>
-<rect x="370" y="330" width="260" height="120" class="box" fill="#f5f3ff" stroke="#8b5cf6"/><text x="500" y="375" text-anchor="middle" class="label">Row Parallel</text><text x="500" y="405" text-anchor="middle" class="small">切权重行 → 局部结果</text><text x="500" y="430" text-anchor="middle" class="small">需要 All-Reduce</text>
-<rect x="780" y="215" width="260" height="100" class="box" fill="#ecfccb" stroke="#65a30d"/><text x="910" y="255" text-anchor="middle" class="label">两层组合</text><text x="910" y="285" text-anchor="middle" class="small">Column → Row</text>
-<rect x="1170" y="215" width="250" height="100" class="box" fill="#fff1f2" stroke="#e11d48"/><text x="1295" y="255" text-anchor="middle" class="label">完整输出 Y</text><text x="1295" y="285" text-anchor="middle" class="small">通信与计算平衡</text>
-<path d="M270 250C315 210 325 190 370 190" class="flow"/><path d="M270 280C315 350 325 390 370 390" class="flow"/><path d="M630 190C700 190 710 250 780 250" class="flow"/><path d="M630 390C700 390 710 280 780 280" class="flow"/><path d="M1040 265L1170 265" class="flow"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="620" viewBox="0 0 1500 620" role="img" aria-labelledby="title desc">
+<title id="title">配对MLP的张量并行</title><desc id="desc">两个rank保持相同输入，W1沿输出特征切分，局部激活直接进入匹配W2行分片，局部部分和经All-Reduce形成完整输出。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker>
+<style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#172033}.title{font-size:26px;font-weight:700}.sub{font-size:17px;fill:#475569}.head{font-size:20px;font-weight:700}.body{font-size:18px}.small{font-size:16px;fill:#475569}.node{stroke-width:2;rx:12}.flow{stroke:#475569;stroke-width:2.5;fill:none;marker-end:url(#arrow)}.save{stroke:#15803d;stroke-width:2.5;stroke-dasharray:7 5;fill:none;marker-end:url(#arrow)}</style></defs>
+<rect width="1500" height="620" fill="#f8fafc" data-layout-role="decoration"/>
+<text x="55" y="48" class="title" text-anchor="start">W₁按列切、W₂按行切，中间激活留在原rank</text>
+<text x="55" y="80" class="sub" text-anchor="start">示例：X为B × 4，W₁为4 × 8，W₂为8 × 4；图中权重采用输入维 × 输出维。</text>
+<rect x="40" y="122" width="1400" height="190" rx="12" fill="#fff" stroke="#cbd5e1" data-layout-role="panel"/>
+<text x="65" y="152" class="head" text-anchor="start">rank 0</text>
+<rect x="65" y="175" width="210" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="170" y="204" class="head" text-anchor="middle">相同输入 X</text>
+<text x="170" y="230" class="body" text-anchor="middle">B × 4</text>
+<rect x="350" y="175" width="250" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="475" y="204" class="head" text-anchor="middle">W₁列分片 · 特征0–3</text>
+<text x="475" y="230" class="body" text-anchor="middle">4 × 4 → act → H0</text>
+<rect x="675" y="175" width="250" height="80" class="node" fill="#fef3c7" stroke="#d97706"/>
+<text x="800" y="204" class="head" text-anchor="middle">H0直接进入W₂行分片</text>
+<text x="800" y="230" class="body" text-anchor="middle">B × 4 乘 4 × 4</text>
+<rect x="1000" y="175" width="210" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="1105" y="204" class="head" text-anchor="middle">局部部分和 Y0</text>
+<text x="1105" y="230" class="body" text-anchor="middle">B × 4</text>
+<path id="input-0" d="M275 215H350" class="flow"/>
+<path id="local-hidden-0" d="M600 215H675" class="flow"/>
+<path id="partial-0" d="M925 215H1000" class="flow"/>
+<rect x="40" y="352" width="1400" height="190" rx="12" fill="#fff" stroke="#cbd5e1" data-layout-role="panel"/>
+<text x="65" y="382" class="head" text-anchor="start">rank 1</text>
+<rect x="65" y="405" width="210" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="170" y="434" class="head" text-anchor="middle">相同输入 X</text>
+<text x="170" y="460" class="body" text-anchor="middle">B × 4</text>
+<rect x="350" y="405" width="250" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="475" y="434" class="head" text-anchor="middle">W₁列分片 · 特征4–7</text>
+<text x="475" y="460" class="body" text-anchor="middle">4 × 4 → act → H1</text>
+<rect x="675" y="405" width="250" height="80" class="node" fill="#fef3c7" stroke="#d97706"/>
+<text x="800" y="434" class="head" text-anchor="middle">H1直接进入W₂行分片</text>
+<text x="800" y="460" class="body" text-anchor="middle">B × 4 乘 4 × 4</text>
+<rect x="1000" y="405" width="210" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="1105" y="434" class="head" text-anchor="middle">局部部分和 Y1</text>
+<text x="1105" y="460" class="body" text-anchor="middle">B × 4</text>
+<path id="input-1" d="M275 445H350" class="flow"/>
+<path id="local-hidden-1" d="M600 445H675" class="flow"/>
+<path id="partial-1" d="M925 445H1000" class="flow"/>
+<rect x="1255" y="273" width="190" height="80" class="node" fill="#ede9fe" stroke="#7c3aed"/>
+<text x="1350" y="302" class="head" text-anchor="middle">All-Reduce</text>
+<text x="1350" y="328" class="body" text-anchor="middle">各rank得Y₀ + Y₁</text>
+<path id="rank0-reduce" d="M1210 215H1350V273" class="flow"/>
+<path id="rank1-reduce" d="M1210 445H1350V353" class="flow"/>
+<text x="55" y="590" class="sub" text-anchor="start">H₀与H₁覆盖不同hidden特征；它们分别留在本地，完整输出在末端求和恢复。</text>
 </svg>

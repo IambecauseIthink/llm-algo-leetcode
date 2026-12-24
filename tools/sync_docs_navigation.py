@@ -1,134 +1,18 @@
 #!/usr/bin/env python3
-"""Sync navigation pages from source parts into docs/.
+"""Compatibility entry; implementation lives in tools.docs.sync_docs_navigation."""
 
-This script mirrors each Part's intro page and group pages into docs/.
-It does not touch notebook part mirrors, which remain the job of
-tools/convert_notebook.py.
-"""
-
-from __future__ import annotations
-
-import shutil
+from importlib import import_module
 from pathlib import Path
+import sys
 
+if __package__ in (None, ""):
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
 
-ROOT = Path(__file__).resolve().parents[1]
-DOCS = ROOT / "docs"
-
-
-NAV_FILES = {
-    "00_Prerequisites": ["intro.md", "0A.md", "0B.md", "0C.md", "0D.md", "0E.md"],
-    "01_Hardware_Math_and_Systems": ["intro.md", "1A.md", "1B.md", "1C.md", "1D.md", "1E.md"],
-    "02_PyTorch_Algorithms": [
-        "intro.md",
-        "2_1.md",
-        "2_2.md",
-        "2_3.md",
-        "2_4.md",
-        "2_5.md",
-        "2_6.md",
-        "2_7.md",
-        "2_8.md",
-        "2_9.md",
-    ],
-    "03_Triton_Kernels": ["intro.md", "3_1.md", "3_2.md", "3_3.md", "3_4.md", "3_5.md"],
-    "04_CUDA_and_System_Optimization": ["intro.md", "4_1.md", "4_2.md", "4_3.md", "4_4.md"],
-    "topic_discussion": [
-        "intro.md",
-        "backpropagation_training_mechanism/intro.md",
-        "backpropagation_training_mechanism/casebook.md",
-        "backpropagation_training_mechanism/walkthrough.md",
-        "backpropagation_training_mechanism/training_tooling_bridge.md",
-        "profiling/intro.md",
-        "profiling/casebook.md",
-        "profiling/walkthrough.md",
-        "compiler_graph_optimization/intro.md",
-        "compiler_graph_optimization/casebook.md",
-        "compiler_graph_optimization/walkthrough.md",
-        "inference_optimization/intro.md",
-        "inference_optimization/casebook.md",
-        "inference_optimization/walkthrough.md",
-        "fine_tuning_training/intro.md",
-        "fine_tuning_training/casebook.md",
-        "fine_tuning_training/walkthrough.md",
-        "fine_tuning_training/training_engineering_appendix.md",
-        "fine_tuning_training/project_delivery_appendix.md",
-        "communication_parallel/intro.md",
-        "communication_parallel/casebook.md",
-        "communication_parallel/walkthrough.md",
-        "memory_performance_tuning/intro.md",
-        "memory_performance_tuning/casebook.md",
-        "memory_performance_tuning/walkthrough.md",
-        "model_architecture/intro.md",
-        "model_architecture/casebook.md",
-        "model_architecture/walkthrough.md",
-        "post_training_alignment/intro.md",
-        "post_training_alignment/casebook.md",
-        "post_training_alignment/walkthrough.md",
-        "quantization/intro.md",
-        "quantization/casebook.md",
-        "quantization/walkthrough.md",
-        "operator_optimization/intro.md",
-        "operator_optimization/01_why_operator_optimization_matters.md",
-        "operator_optimization/02_kernel_semantics_and_memory.md",
-        "operator_optimization/03_fusion_and_kernel_composition.md",
-        "operator_optimization/04_cuda_execution_and_hardware_constraints.md",
-        "operator_optimization/05_cost_model_and_profiling.md",
-        "operator_optimization/06_benchmark_and_project_validation.md",
-    ],
-    "team_study": [
-        "intro.md",
-        "part2_l1_202606/intro.md",
-        "part2_l1_202606/group_topic_1.md",
-        "part2_l1_202606/group_topic_2.md",
-        "part2_l1_202607/intro.md",
-        "part2_l2_202607/intro.md",
-    ],
-}
-
-
-def sync_navigation() -> None:
-    copied = 0
-    for part, files in NAV_FILES.items():
-        src_dir = ROOT / part
-        dst_dir = DOCS / part
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        if part == "topic_discussion":
-            files = sorted(
-                path.relative_to(src_dir).as_posix()
-                for path in src_dir.rglob("*.md")
-            )
-            source_files = {src_dir / name for name in files}
-            for stale in dst_dir.rglob("*.md"):
-                if stale not in source_files:
-                    stale.unlink()
-        for name in files:
-            src = src_dir / name
-            if not src.exists():
-                continue
-            dst = dst_dir / name
-            text = src.read_text(encoding="utf-8")
-            mirrored = text.replace(".ipynb)", ".md)")
-            # Source topic pages may link to docs/guide.md. Once mirrored
-            # inside docs/topic_discussion, guide.md is already at the docs
-            # root, so remove the extra docs/ segment in the mirror only.
-            mirrored = mirrored.replace("../../docs/guide.md", "../../guide.md")
-            mirrored = mirrored.replace("../docs/guide.md", "../guide.md")
-            mirrored = mirrored.replace("../docs/", "../")
-            mirrored = mirrored.replace(
-                "../../tools/",
-                "https://github.com/datawhalechina/llm-algo-leetcode/blob/main/tools/",
-            )
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(mirrored, encoding="utf-8")
-            copied += 1
-    print(f"Synced {copied} navigation files into docs/")
-
-
-def main() -> int:
-    sync_navigation()
-    return 0
-
+_implementation = import_module("tools.docs.sync_docs_navigation")
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_implementation.main())
+else:
+    sys.modules[__name__] = _implementation

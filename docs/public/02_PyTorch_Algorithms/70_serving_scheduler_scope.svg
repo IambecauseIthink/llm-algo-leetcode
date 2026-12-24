@@ -1,25 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="560" viewBox="0 0 1360 560">
-  <defs>
-    <style>
-      .title{font:700 28px sans-serif;fill:#17324d}.h{font:700 19px sans-serif;fill:#17324d}.t{font:16px sans-serif;fill:#35526b}.s{font:15px sans-serif;fill:#526b7d}.line{stroke:#3978a8;stroke-width:3;fill:none;marker-end:url(#a)}.dash{stroke:#8b6bb1;stroke-width:2.5;stroke-dasharray:9 7;fill:none;marker-end:url(#p)}.b{fill:#e8f3fb;stroke:#3978a8;stroke-width:2}.g{fill:#eaf7ef;stroke:#4c9870;stroke-width:2}.o{fill:#fff1df;stroke:#c78335;stroke-width:2}.p{fill:#f1eafa;stroke:#8b6bb1;stroke-width:2}
-    </style>
-    <marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#3978a8"/></marker>
-    <marker id="p" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#8b6bb1"/></marker>
-  </defs>
-  <rect width="1360" height="560" rx="24" fill="#f8fbfd"/>
-  <text x="680" y="48" text-anchor="middle" class="title">Serving 实例级调度：从请求到服务决策</text>
-  <rect x="55" y="125" width="220" height="105" rx="18" class="b"/>
-  <text x="165" y="163" text-anchor="middle" class="h">请求到达</text><text x="165" y="194" text-anchor="middle" class="t">到达时间、输入长度</text><text x="165" y="218" text-anchor="middle" class="t">生成长度、请求优先级</text>
-  <rect x="350" y="125" width="220" height="105" rx="18" class="p"/>
-  <text x="460" y="163" text-anchor="middle" class="h">执行队列</text><text x="460" y="194" text-anchor="middle" class="t">等待、排序、状态</text><text x="460" y="218" text-anchor="middle" class="t">公平性与排队代价</text>
-  <rect x="645" y="125" width="220" height="105" rx="18" class="g"/>
-  <text x="755" y="163" text-anchor="middle" class="h">Batch 组织</text><text x="755" y="194" text-anchor="middle" class="t">batch size、并行请求</text><text x="755" y="218" text-anchor="middle" class="t">worker busy time</text>
-  <rect x="940" y="125" width="220" height="105" rx="18" class="o"/>
-  <text x="1050" y="163" text-anchor="middle" class="h">服务执行</text><text x="1050" y="194" text-anchor="middle" class="t">prefill / decode</text><text x="1050" y="218" text-anchor="middle" class="t">吞吐与延迟</text>
-  <rect x="450" y="345" width="460" height="105" rx="18" class="b"/>
-  <text x="680" y="383" text-anchor="middle" class="h">调度策略比较</text><text x="680" y="414" text-anchor="middle" class="t">TTFT、TPOT、吞吐、公平性、P99、利用率</text><text x="680" y="438" text-anchor="middle" class="t">accept / tune / reject</text>
-  <path d="M275 177H350M570 177H645M865 177H940M1050 230V345" class="line"/>
-  <path d="M680 345V230" class="dash"/>
-  <text x="690" y="300" class="s">调整策略或 workload</text>
-  <text x="680" y="510" text-anchor="middle" class="s">实线：请求执行流程　　虚线：指标反馈与下一轮调参</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="470" viewBox="0 0 1500 470" role="img" aria-labelledby="title desc">
+<title id="title">请求选择与轮次执行分别决定谁等待、谁推进</title><desc id="desc">服务端请求到达后等待选择，选中的批次执行一轮；未完成成员保留状态，完成成员退出。CPU整批窗口模型与此通用循环分开解释。</desc>
+<defs><marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#52657a"/></marker>
+<style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-size:15px;font-weight:400;fill:#334e68}.title{font-size:25px;font-weight:700;fill:#18324b}.h{font-size:18px;font-weight:600;fill:#18324b}.small{font-size:14px}.edge{fill:none;stroke:#52657a;stroke-width:2.5;marker-end:url(#arrow)}.feedback{fill:none;stroke:#7657a5;stroke-width:2;stroke-dasharray:7 5;marker-end:url(#arrow)}</style></defs>
+<rect width="1500" height="470" fill="#f8fafc"/><text x="750" y="42" text-anchor="middle" class="title">请求选择与轮次执行分别决定谁等待、谁推进</text>
+<rect x="35" y="115" width="210" height="100" rx="14" fill="#e8f1fb" stroke="#3f78a8" stroke-width="2"/><text x="140" y="150" text-anchor="middle" class="h">请求到达</text><text x="140" y="180" text-anchor="middle">记录时间与业务优先级</text>
+<rect x="285" y="115" width="210" height="100" rx="14" fill="#e8f1fb" stroke="#3f78a8" stroke-width="2"/><text x="390" y="150" text-anchor="middle" class="h">等待集合</text><text x="390" y="180" text-anchor="middle">已到达、尚未获选</text>
+<rect x="535" y="115" width="210" height="100" rx="14" fill="#f1edfb" stroke="#7657a5" stroke-width="2"/><text x="640" y="150" text-anchor="middle" class="h">请求选择</text><text x="640" y="180" text-anchor="middle">先到先服务／优先级</text>
+<rect x="785" y="115" width="210" height="100" rx="14" fill="#e8f6f1" stroke="#3f8b72" stroke-width="2"/><text x="890" y="150" text-anchor="middle" class="h">组成执行批次</text><text x="890" y="180" text-anchor="middle">受槽位、KV 与词元限制</text>
+<rect x="1035" y="115" width="210" height="100" rx="14" fill="#fff3df" stroke="#b7791f" stroke-width="2"/><text x="1140" y="150" text-anchor="middle" class="h">执行一轮</text><text x="1140" y="180" text-anchor="middle">预填充或解码</text>
+<rect x="1290" y="115" width="170" height="100" rx="14" fill="#e8f6f1" stroke="#3f8b72" stroke-width="2"/><text x="1375" y="150" text-anchor="middle" class="h">完成退出</text><text x="1375" y="180" text-anchor="middle">保存结束时刻</text>
+<path d="M245 165H285" class="edge"/>
+<path d="M495 165H535" class="edge"/>
+<path d="M745 165H785" class="edge"/>
+<path d="M995 165H1035" class="edge"/>
+<path d="M1245 165H1290" class="edge"/>
+<rect x="1035" y="310" width="210" height="90" rx="14" fill="#f1edfb" stroke="#7657a5" stroke-width="2"/><text x="1140" y="345" text-anchor="middle" class="h">未完成成员</text><text x="1140" y="375" text-anchor="middle">携带更新后的 KV</text>
+<path d="M1140 215V310" class="edge"/>
+<path d="M1035 355H890V215" class="feedback"/>
+<text x="600" y="335" text-anchor="middle" class="small">服务端轮次循环：未完成成员保留，空位可接纳新成员</text>
+<text x="600" y="375" text-anchor="middle" class="small">CPU 模型：整批结束后释放；客户端首内容时刻：用于观察响应顺序</text>
 </svg>

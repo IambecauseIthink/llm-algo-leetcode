@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="560" viewBox="0 0 1280 560" role="img" aria-labelledby="title desc">
+  <title id="title">Agent 轨迹中的动作级奖励归因</title>
+  <desc id="desc">模型动作进入奖励账本并形成即时奖励，环境观察只保留为证据；动作奖励按时间顺序从后向前累计。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="10" markerHeight="10" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#475569"/>
+    </marker>
+    <style>
+      .title{font-family:"Noto Sans CJK SC","Inter",sans-serif;font-size:28px;font-weight:700;fill:#0f172a}
+      .label{font-family:"Noto Sans CJK SC","Inter",sans-serif;font-size:19px;font-weight:700;fill:#111827}
+      .small{font-family:"Noto Sans CJK SC","Inter",sans-serif;font-size:15px;font-weight:500;fill:#334155}
+      .formula{font-family:"Noto Sans CJK SC","Inter",sans-serif;font-size:17px;font-weight:700;fill:#0f172a}
+      .box{stroke-width:3;rx:16;ry:16}
+      .flow{stroke:#475569;stroke-width:3;fill:none;marker-end:url(#arrow)}
+      .credit{stroke:#7c3aed;stroke-width:3;fill:none;marker-end:url(#arrow)}
+      .muted{stroke:#94a3b8;stroke-width:3;fill:none;stroke-dasharray:8 7;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1280" height="560" fill="#f8fafc"/>
+  <text x="50" y="54" class="title">动作奖励计算回报，环境观察进入下一轮决策</text>
+
+  <rect x="50" y="105" width="235" height="105" class="box" fill="#fdf2f8" stroke="#db2777"/>
+  <text x="168" y="143" text-anchor="middle" class="label">模型动作 aₜ</text>
+  <text x="168" y="174" text-anchor="middle" class="small">action_mask = 1</text>
+
+  <rect x="355" y="90" width="285" height="135" class="box" fill="#fff7ed" stroke="#f59e0b"/>
+  <text x="498" y="128" text-anchor="middle" class="label">奖励分量绑定动作</text>
+  <text x="498" y="159" text-anchor="middle" class="small">任务 + 过程</text>
+  <text x="498" y="187" text-anchor="middle" class="small">− 安全 − 成本</text>
+
+  <rect x="710" y="105" width="230" height="105" class="box" fill="#ecfeff" stroke="#0891b2"/>
+  <text x="825" y="143" text-anchor="middle" class="label">即时奖励 rₜ</text>
+  <text x="825" y="174" text-anchor="middle" class="small">每个有效动作一个值</text>
+
+  <rect x="1010" y="90" width="220" height="135" class="box" fill="#f5f3ff" stroke="#7c3aed"/>
+  <text x="1120" y="128" text-anchor="middle" class="label">折扣回报 Gₜ</text>
+  <text x="1120" y="160" text-anchor="middle" class="formula">Gₜ = rₜ + γGₜ₊₁</text>
+  <text x="1120" y="190" text-anchor="middle" class="small">终局反馈传回早期动作</text>
+
+  <path d="M285 158H355" class="flow"/>
+  <path d="M640 158H710" class="flow"/>
+  <path d="M940 158H1010" class="flow"/>
+
+  <rect x="50" y="310" width="235" height="105" class="box" fill="#eff6ff" stroke="#3b82f6"/>
+  <text x="168" y="348" text-anchor="middle" class="label">环境观察 oₜ₊₁</text>
+  <text x="168" y="379" text-anchor="middle" class="small">action_mask = 0</text>
+
+  <rect x="355" y="310" width="285" height="105" class="box" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="498" y="348" text-anchor="middle" class="label">保留执行证据</text>
+  <text x="498" y="379" text-anchor="middle" class="small">工具输出 · 错误 · 下一状态</text>
+
+  <rect x="710" y="310" width="520" height="105" class="box" fill="#ffffff" stroke="#64748b"/>
+  <text x="970" y="347" text-anchor="middle" class="label">作为下轮决策上下文</text>
+  <text x="970" y="378" text-anchor="middle" class="small">保留工具结果，用于选择下一个模型动作</text>
+
+  <path d="M285 363H355" class="muted"/>
+  <path d="M640 363H710" class="muted"/>
+
+
+  <text x="50" y="495" class="small">例：查询奖励 0.15，提交奖励 0.95；γ = 0.5 时，查询动作回报为 0.625。</text>
+</svg>

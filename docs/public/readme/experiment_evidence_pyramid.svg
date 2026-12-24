@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="638" viewBox="0 0 760 638" role="img" aria-labelledby="title desc">
+  <title id="title">实验验证范围：从基础练习到综合项目</title>
+  <desc id="desc">验证范围从基础练习扩展到综合项目。根据问题和项目要求选用 CPU、GPU 或真实后端。图中层级表示验证范围，不规定学习顺序。</desc>
+  <defs>
+    <style>
+      text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;text-anchor:middle;fill:#17324d}
+      .title{font-size:36px;font-weight:750}
+      .tier{font-size:28px;font-weight:750}
+      .note{font-size:26px;fill:#334e68}
+      .level{stroke:#829ab1;stroke-width:2;stroke-linejoin:round}
+    </style>
+  </defs>
+
+  <rect width="760" height="638" rx="24" fill="#f2f6fb"/>
+  <text x="380" y="62" class="title">从基础验证到综合项目</text>
+  <text x="380" y="104" class="note">验证范围随问题扩大，各层可按需选择</text>
+
+  <polygon points="140,130 620,130 638,216 122,216" fill="#fce8e6" class="level"/>
+  <text x="380" y="165" class="tier">Part 05 · 综合项目</text>
+  <text x="380" y="198" class="note">按项目目标做端到端验证</text>
+
+  <polygon points="122,216 638,216 656,302 104,302" fill="#fff1e6" class="level"/>
+  <text x="380" y="251" class="tier">Part 03–04 · 算子与系统</text>
+  <text x="380" y="284" class="note">核对正确性并测量性能</text>
+
+  <polygon points="104,302 656,302 674,388 86,388" fill="#e8f1ff" class="level"/>
+  <text x="380" y="337" class="tier">Part 02 · 项目小节</text>
+  <text x="380" y="370" class="note">复现流程，按需测量真实负载</text>
+
+  <polygon points="86,388 674,388 692,474 68,474" fill="#eeeaff" class="level"/>
+  <text x="380" y="423" class="tier">Part 02 · 机制小节</text>
+  <text x="380" y="456" class="note">用小实验验证机制和实现</text>
+
+  <polygon points="68,474 692,474 710,560 50,560" fill="#e5f5f1" class="level"/>
+  <text x="380" y="509" class="tier">Part 00–01 · 基础练习</text>
+  <text x="380" y="542" class="note">练习张量、数值和系统基础</text>
+
+  <text x="380" y="607" class="note">按实验要求选择 CPU、GPU 或真实后端</text>
+</svg>

@@ -14,9 +14,9 @@
 
 ## 本节导读
 
-多卡训练扩不动，很多时候不是算子不够快，而是同步点太重。梯度要不要聚合、聚合走哪条链路、等待会不会把 step time 重新拉长，这些问题一旦没想清楚，GPU 数量上去之后也可能只是在放大通信成本。
+多卡训练扩展不理想时，问题可能来自集合通信和同步等待，而不只是单卡算子速度。增加 GPU 数量也会增加需要协调的数据和参与者。
 
-本节把多卡通信放回一个可测量的训练步：先说明每张卡持有的局部梯度和参数状态，再追踪 collective 如何交换数据，最后用通信时间、step time 和扩展效率判断并行收益。它主要服务 `通信与并行专题`，也为分布式训练和系统优化提供通信指标。
+本节建立“局部结果 → All-Reduce → 环形传播 → 延迟与带宽成本”的关系。完成后，你应能解释 Reduce-Scatter 与 All-Gather 如何组成环形 All-Reduce，并估算每个进程的通信量和理论时间。
 
 
 **关键词：** `NCCL`, `AllReduce`, `DP`
@@ -26,93 +26,122 @@
 ---
 ## 前置阅读
 
-**导语：** 先把通信和并行层级对齐，再看 AllReduce 与 NCCL 如何影响同步、effective batch 和扩展效率。
+**导语：** 先区分集合通信的输入输出和链路单位，再用环形传播过程核对归约结果与发送载荷。
 
-- [Group 1C: Distributed Communication and Memory Sharing | 1C: 多卡通信与显存共享](./1C.md)
-- [13. Profiling and Bottleneck Analysis | 性能分析与瓶颈定位](./13_Profiling_and_Bottleneck_Analysis.md)
+- [05. Communication Topologies | 通信拓扑与分布式基石](./05_Communication_Topologies.md)
 ---
 ## Q1：NCCL 在分布式训练里到底解决什么问题？
 
-<details>
-<summary>点击展开查看解析</summary>
 
-NCCL 解决的是多 GPU 之间高效通信的问题。
+NCCL 为 NVIDIA GPU 提供集合通信和点到点通信实现。它执行 All-Reduce、All-Gather、Reduce-Scatter 等原语，但不负责选择 DP、TP 或 PP，也不替代上层调度器。
 
-在分布式训练里，单卡算完还不够，参数、梯度和状态都要在多卡之间同步。如果通信效率太低，GPU 就会在等待数据时空转，扩展效果会很差。
+在数据并行训练中，各进程（rank）先得到局部梯度，再调用集合通信形成一致结果。这里假设通信与独立计算可以重叠；通信未被覆盖的尾部等待会延长训练步。下面用给定区间计算完成时间，实际重叠窗口仍需从执行记录中观察。
 
-NCCL 的作用，就是给这些通信原语提供高效实现，让多卡之间的同步尽量接近硬件能力上限。它本质上不是“额外功能”，而是分布式训练能否真正扩展的基础设施。
-</details>
-### Q1小验证：为什么多卡离不开通信库
+### Q1小验证：同步等待如何进入训练步
 
-对照局部梯度、参数状态和设备间同步，说明通信库在训练步中的具体作用。
+计算时间与 collective 时间不能按 GPU 数量线性相乘；先扣除真正被计算覆盖的通信时间，再得到训练步关键路径。
 
 ```python
-def step_time(compute_ms, sync_ms, tasks):
-    # 多卡场景下，除了计算，还要付出同步成本。
-    return compute_ms + sync_ms * max(tasks - 1, 0)
+def training_step_time(compute_ms, collective_ms, overlap_ms=0.0):
+    """返回计算与 collective 共同形成的关键路径时间。"""
+    if min(compute_ms, collective_ms, overlap_ms) < 0:
+        raise ValueError('时间必须非负')
+    hidden_ms = min(overlap_ms, collective_ms, compute_ms)
+    exposed_ms = collective_ms - hidden_ms
+    return {
+        'step_ms': compute_ms + exposed_ms,
+        'hidden_collective_ms': hidden_ms,
+        'exposed_collective_ms': exposed_ms,
+    }
 
-for tasks in [1, 2, 8]:
-    print(tasks, 'GPUs ->', step_time(10, 3, tasks), 'ms/step')
+reports = [training_step_time(10.0, 3.0, overlap) for overlap in [0.0, 1.5, 3.0]]
+assert reports[0]['exposed_collective_ms'] == 3.0
+assert reports[-1]['exposed_collective_ms'] == 0.0
+for report in reports:
+    print(report)
 
 ```
 
 ## Q2：AllReduce 为什么是最核心的通信原语之一？
 
-<details>
-<summary>点击展开查看解析</summary>
 
-AllReduce 的核心是“每张卡都有一份数据，最后大家要得到同一个聚合结果”。
+All-Reduce 接收每个 rank 的同形状局部张量，执行归约，并把相同的完整结果返回给所有 rank。其不变量是：输出形状与局部输入相同，各 rank 输出一致。
 
-这在数据并行训练里特别常见，因为每张卡都会计算局部梯度，最后需要把梯度做求和或平均，再同步回所有设备。这个过程如果效率低，就会拖慢整条训练链。
+数据并行常用它聚合局部梯度。求和与平均只差一个缩放步骤，但该缩放必须与损失归约和优化器语义一致。
 
-AllReduce 之所以重要，是因为它几乎代表了“多卡协同”的基础动作。很多通信优化、拓扑设计和同步策略，本质上都在围绕它展开。
-</details>
-### Q2小验证：为什么梯度同步离不开 AllReduce
+### Q2小验证：AllReduce 的输出不变量是什么
 
 先把“局部结果 -> 全局一致”这件事想清楚。
 
 ```python
-def allreduce_mean(values):
-    total = sum(values)
-    return [total / len(values)] * len(values)
+def allreduce_sum(local_vectors):
+    """逐元素归约，并把相同的完整结果返回给每个 rank。"""
+    if not local_vectors or len({len(row) for row in local_vectors}) != 1:
+        raise ValueError('所有 rank 必须提供等长向量')
+    reduced = [sum(items) for items in zip(*local_vectors)]
+    return [reduced.copy() for _ in local_vectors]
 
-gradients = [0.8, 1.2, 1.0, 1.4]
-print('before:', gradients)
-print('after :', allreduce_mean(gradients))
+local_gradients = [[1.0, 2.0], [10.0, 20.0], [100.0, 200.0], [1000.0, 2000.0]]
+global_gradients = allreduce_sum(local_gradients)
+print('rank 0 local:', local_gradients[0])
+print('all ranks  :', global_gradients)
+assert global_gradients == [[1111.0, 2222.0] for _ in range(4)]
 
 ```
 
-## Q3：为什么通信带宽和拓扑会直接影响训练扩展效果？
+## Q3：Ring All-Reduce每个rank发送多少数据？
 
-<details>
-<summary>点击展开查看解析</summary>
+设参与进程数为P，每rank持有的完整输入载荷为S字节。等长分片的环形算法包含两个阶段，每阶段有P−1轮，每轮每rank向相邻rank发送S/P字节。因此，单rank总发送量为 `2(P−1)S/P`；接收量相同，发送与接收之和再乘2。
 
-通信不是只有“能不能通”的问题，更重要的是“通得快不快”。
+发送和接收可以同时发生。用单向带宽估算传输时间时采用发送量，不能把收发合计再除以同一单向带宽。总时间还要加上每轮启动时延。
 
-如果带宽低、拓扑绕路多、同步链路长，那么多卡之间的通信时间就会迅速放大，最后训练速度可能并不会随着 GPU 数量线性提升。
+继续使用256 MiB输入、8个rank：每rank发送448 MiB，接收448 MiB；按100 GiB/s、每轮0.01 ms估算，传输4.375 ms、启动0.14 ms，合计4.515 ms。相同条件换为12.5 GiB/s时，合计35.14 ms。
 
-所以判断并行方案时，不能只看算力堆了多少卡，还要看通信是否会成为主瓶颈。拓扑、带宽、同步原语和调度策略共同决定了最终的扩展效率。
-</details>
-### Q3小验证：为什么拓扑会影响速度
+### Q3机制计算器：分开发送量、接收量与完成时间
 
-先判断是带宽问题，还是路由和同步问题。
+载荷能被进程数整除时，每轮发送等长字节片段。两条教学链路沿用05节的GiB/s单位；本例按每轮通信串行推进、单轮收发可并行估算。
+
 
 ```python
-def comm_time_ms(size_mb, bandwidth_gbps):
-    # 粗略估算：MB -> Mb，再除以 Gbps。
-    return size_mb * 8 / bandwidth_gbps
+def ring_cost(payload_bytes, world_size, alpha_ms, bandwidth_gib_s):
+    """估算等长分片Ring的每rank收发字节与时间；带宽按单向GiB/s。"""
+    if type(payload_bytes) is not int or payload_bytes < 0:
+        raise ValueError('载荷须为非负整数字节')
+    if type(world_size) is not int or world_size < 2 or payload_bytes % world_size:
+        raise ValueError('至少两个进程，等长分片要求载荷能被进程数整除')
+    if alpha_ms < 0 or bandwidth_gib_s <= 0:
+        raise ValueError('每轮启动时延须非负，单向带宽须为正')
+    rounds = 2 * (world_size - 1)
+    send_bytes = rounds * (payload_bytes // world_size)
+    latency_ms = rounds * alpha_ms
+    transfer_ms = send_bytes / (bandwidth_gib_s * 2**30) * 1000
+    return {
+        'rounds': rounds,
+        'send_bytes_per_rank': send_bytes,
+        'receive_bytes_per_rank': send_bytes,
+        'send_receive_bytes_per_rank': 2 * send_bytes,
+        'latency_ms': latency_ms,
+        'transfer_ms': transfer_ms,
+        'total_ms': latency_ms + transfer_ms,
+    }
 
-payload_mb = 256
-cases = {'nvlink': 900, 'pcie': 64}
-for name, bw in cases.items():
-    print(name, '->', round(comm_time_ms(payload_mb, bw), 2), 'ms')
-print('slowdown:', round(comm_time_ms(payload_mb, 64) / comm_time_ms(payload_mb, 900), 1), 'x')
+
+PAYLOAD_BYTES = 256 * 1024 * 1024
+fast_link = ring_cost(PAYLOAD_BYTES, world_size=8, alpha_ms=0.01, bandwidth_gib_s=100)
+slow_link = ring_cost(PAYLOAD_BYTES, world_size=8, alpha_ms=0.01, bandwidth_gib_s=12.5)
+assert fast_link['rounds'] == 14
+assert fast_link['send_bytes_per_rank'] == 448 * 2**20
+assert fast_link['receive_bytes_per_rank'] == 448 * 2**20
+assert fast_link['send_receive_bytes_per_rank'] == 896 * 2**20
+assert abs(fast_link['total_ms'] - 4.515) < 1e-12
+assert abs(slow_link['total_ms'] - 35.14) < 1e-12
+print('100 GiB/s单向链路：', fast_link)
+print('12.5 GiB/s单向链路：', slow_link)
 
 ```
 
 ## Q4：Ring AllReduce 为什么常被用来解释 AllReduce 的实现思路？
 
-<details><summary>点击展开查看解析</summary>
 
 Ring AllReduce 的关键点，不是“名字里有 ring”，而是它把一次全量聚合拆成了两个更可控的阶段：
 
@@ -121,28 +150,65 @@ Ring AllReduce 的关键点，不是“名字里有 ring”，而是它把一次
 
 这样做的好处是：每张卡在每一轮只发送和接收一小块数据，通信负载更均匀，不需要某一张卡一次性承担全部传输压力。
 
-所以 NCCL 之所以重要，不只是因为它“能做 AllReduce”，而是因为它能把这些通信原语落成对拓扑更友好的实现。对于训练来说，真正的瓶颈常常不是有没有通信，而是通信是否能被拆成适合硬件链路的节奏。
-</details>
-### Q4小验证：AllReduce 为什么常拆成两段
+这个模拟器只验证算法状态变化。真实 NCCL 会根据拓扑、消息规模和配置选择具体算法，实际性能需要在多卡环境中测量。
+
+### Q4小验证：逐轮追踪 chunk 所有权与归约状态
+
+输入矩阵的第一个维度表示 rank，第二个维度表示 chunk。Reduce-Scatter 每轮只移动一个 partial chunk，All-Gather 再传播已经完成归约的 chunk。
 
 ```python
-def ring_rounds(world_size):
-    # Ring AllReduce 通常可拆成两个阶段，每阶段有 world_size - 1 轮。
-    return 2 * (world_size - 1)
+def ring_allreduce(local_chunks):
+    """用同步快照模拟 Ring Reduce-Scatter 与 All-Gather。"""
+    world_size = len(local_chunks)
+    if world_size < 2 or any(len(row) != world_size for row in local_chunks):
+        raise ValueError('需要 world_size × world_size 的 chunk 矩阵')
 
-for n in [2, 4, 8]:
-    print(n, 'ranks ->', ring_rounds(n), 'rounds')
-print('phases:', ['reduce-scatter', 'all-gather'])
+    partial = [list(row) for row in local_chunks]
+    trace = []
+    for step in range(world_size - 1):
+        snapshot = [row.copy() for row in partial]
+        transfers = []
+        for rank in range(world_size):
+            source = (rank - 1) % world_size
+            chunk = (rank - step - 1) % world_size
+            partial[rank][chunk] += snapshot[source][chunk]
+            transfers.append({'from': source, 'to': rank, 'chunk': chunk})
+        trace.append({'phase': 'reduce_scatter', 'step': step, 'transfers': transfers})
+
+    owned = {(rank + 1) % world_size: partial[rank][(rank + 1) % world_size] for rank in range(world_size)}
+    gathered = [{(rank + 1) % world_size: partial[rank][(rank + 1) % world_size]} for rank in range(world_size)]
+    for step in range(world_size - 1):
+        snapshot = [dict(items) for items in gathered]
+        transfers = []
+        for rank in range(world_size):
+            source = (rank - 1) % world_size
+            chunk = (rank - step) % world_size
+            gathered[rank][chunk] = snapshot[source][chunk]
+            transfers.append({'from': source, 'to': rank, 'chunk': chunk})
+        trace.append({'phase': 'all_gather', 'step': step, 'transfers': transfers})
+
+    outputs = [[items[index] for index in range(world_size)] for items in gathered]
+    expected = [sum(local_chunks[rank][chunk] for rank in range(world_size)) for chunk in range(world_size)]
+    assert all(row == expected for row in outputs)
+    return {'outputs': outputs, 'owned_after_reduce_scatter': owned, 'trace': trace}
+
+local_chunks = [[rank * 10 + chunk for chunk in range(4)] for rank in range(4)]
+result = ring_allreduce(local_chunks)
+print('reduce-scatter owners:', result['owned_after_reduce_scatter'])
+print('rank 0 output:', result['outputs'][0])
+print('rounds:', len(result['trace']))
+
+assert result['outputs'] == [[60, 64, 68, 72] for _ in range(4)]
+assert len(result['trace']) == 6
+assert result['owned_after_reduce_scatter'] == {0: 60, 1: 64, 2: 68, 3: 72}
 
 ```
 
 ---
 ## 相关阅读
-把 AllReduce 放回 ZeRO、流水线并行和训练性能分析里，更容易把通信原语和实际扩展效果连起来。
+继续在固定消息大小和进程数下观察实际算法、链路带宽与完成时间。NCCL可采用Ring、Tree等实现，下面的资料用于核对本例与真实运行的差异。
 - [NCCL 官方文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/)：查阅集合通信原语、拓扑和通信环境。
 - [NCCL Tests](https://github.com/NVIDIA/nccl-tests)：用固定消息大小和 GPU 数量观察集合通信带宽。
-- [27. ZeRO Optimizer Sim | ZeRO 优化器模拟](../02_PyTorch_Algorithms/27_ZeRO_Optimizer_Sim.md)
-- [28. Pipeline Parallelism MicroBatch | Pipeline 并行微批次](../02_PyTorch_Algorithms/28_Pipeline_Parallelism_MicroBatch.md)
-- [73. Training Performance Analysis | 训练性能分析](../02_PyTorch_Algorithms/73_Training_Performance_Analysis.md)
+- [47. Communication Profiling with NCCL | NCCL 通信剖析](../02_PyTorch_Algorithms/47_Communication_Profiling_with_NCCL.md)
 
 ---

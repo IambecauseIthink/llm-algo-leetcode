@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="487" viewBox="0 0 680 487" role="img" aria-labelledby="title desc">
+  <title id="title">性能优化怎样找到原因</title>
+  <desc id="desc">Task 0 复现问题并建立基线。Task 1 找到等待或显存峰值，Task 2 判断主要限制并选择改动。Task 3 和 4 分别针对训练和推理。Task 5 验证单项改动，Task 6 比较组合收益；出现新瓶颈时回到测量。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0L8 4L0 8Z" fill="#475569"/>
+    </marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #172033; }
+      .title { font-size: 30px; font-weight: 700; }
+      .label { font-size: 26px; font-weight: 700; }
+      .caption { font-size: 22px; fill: #475569; }
+      .node { stroke-width: 2; }
+      .line { fill: none; stroke: #475569; stroke-width: 2.4; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="680" height="487" rx="24" fill="#F8FAFC" data-layout-role="background"/>
+  <rect x="12" y="12" width="656" height="463" rx="18" fill="#FFFFFF" stroke="#CBD5E1" data-layout-role="panel"/>
+  <text x="32" y="52" class="title">性能优化怎样找到原因</text>
+
+  <rect id="baseline" x="133" y="72" width="414" height="48" rx="12" class="node" fill="#E0F2FE" stroke="#0284C7"/>
+  <text x="340" y="104" class="label" text-anchor="middle">Task 0 · 复现问题并建立基线</text>
+  <path data-source="baseline" data-target="diagnosis" d="M340 120V140" class="line"/>
+
+  <rect id="diagnosis" x="133" y="140" width="414" height="73" rx="12" class="node" fill="#E0F2FE" stroke="#0284C7"/>
+  <text x="340" y="173" class="label" text-anchor="middle">Task 1–2 · 找瓶颈并选择改动</text>
+  <text x="340" y="201" class="caption" text-anchor="middle">时间花在哪，峰值由什么造成</text>
+
+  <path data-source="diagnosis" data-target="training" d="M240 213V233H176V252" class="line"/>
+  <path data-source="diagnosis" data-target="inference" d="M440 213V233H504V252" class="line"/>
+  <rect id="training" x="30" y="252" width="292" height="74" rx="12" class="node" fill="#FFF7ED" stroke="#C2410C"/>
+  <text x="176" y="285" class="label" text-anchor="middle">Task 3 · 训练</text>
+  <text x="176" y="313" class="caption" text-anchor="middle">训练步耗时与显存</text>
+  <rect id="inference" x="358" y="252" width="292" height="74" rx="12" class="node" fill="#DCFCE7" stroke="#15803D"/>
+  <text x="504" y="285" class="label" text-anchor="middle">Task 4 · 推理</text>
+  <text x="504" y="313" class="caption" text-anchor="middle">延迟、吞吐与容量</text>
+
+  <path data-source="training" data-target="verify" d="M176 326V344H246V363" class="line"/>
+  <path data-source="inference" data-target="verify" d="M504 326V344H434V363" class="line"/>
+  <rect id="verify" x="133" y="363" width="414" height="77" rx="12" class="node" fill="#F3EDFF" stroke="#7C3AED"/>
+  <text x="340" y="394" class="label" text-anchor="middle">Task 5 · 核对单项收益</text>
+  <text x="340" y="425" class="label" text-anchor="middle">Task 6 · 比较组合收益</text>
+  <text x="340" y="462" class="caption" text-anchor="middle">发现新的等待或显存峰值时，回到测量</text>
+</svg>

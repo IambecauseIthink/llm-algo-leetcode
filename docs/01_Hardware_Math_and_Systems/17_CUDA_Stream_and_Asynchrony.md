@@ -1,6 +1,6 @@
 # 17. CUDA Stream and Asynchrony | CUDA Stream 与异步执行
 
-**难度：** Medium | **环境：** GPU optional | **标签：** `算子编程`, `CUDA Stream`, `异步执行` | **目标人群：** 编译与系统入门者
+**难度：** Medium | **环境：** CPU-first | **标签：** `算子编程`, `CUDA Stream`, `异步执行` | **目标人群：** 编译与系统入门者
 
 > 🚀 **云端运行环境**
 >
@@ -14,132 +14,175 @@
 
 ## 本节导读
 
-吞吐上不去，很多时候不是单个 kernel 太慢，而是 kernel、拷贝和同步被排成了一条过于保守的串行链。只要不同任务之间本来可以重叠，却因为 stream 使用方式不当而互相等待，GPU 的空转时间就会很快被放大。
+CUDA流（Stream）是设备上的操作队列，同一流内按提交顺序执行。下一批输入的10 ms搬运若与当前批20 ms计算独立，两者可能重叠；当前批的计算则需要等待自身输入。异步提交允许主机先继续工作，设备完成时刻仍由依赖和资源决定。
 
-这一页在整个教程的纵向主线里属于 `Part 01` 的调度与重叠基础页，优先服务 `推理优化路线` 的吞吐判断，也给后续 CUDA 执行页建立异步调度前置。学完这里，后面再看 `29` 以及 `66 / 67` 这类 benchmark 和部署页时，你会更容易判断问题出在“算得慢”还是“排得差”；如果这里没学明白，后面很容易把 stream、异步和 overlap 只当成几条 API，而说不清同步点、拷贝和 kernel 排队到底是怎样把 GPU 空转时间放大的。按专题归类，这一页主要属于 `推理优化专题` 的系统执行前置，也和 `Profiling 专题`、`编译与图优化专题` 共享调度视角。
+本节先比较这两种依赖，再检查事件、锁页内存和并发条件，最后计算互不重叠区间的时间占比。这些判断支撑算子优化的运行时安排；实际传输继续在Part04·10验证，更复杂的多批依赖在29节计算。
 
-**关键词：** `stream`, `asynchrony`, `overlap`
+**关键词：** CUDA Stream、异步执行（asynchrony）、重叠（overlap）
+
+![CUDA Stream、依赖与重叠时间线](../public/01_Hardware_Math_and_Systems/17_stream_dependency_overlap.svg)
 
 ---
 ## 前置阅读
 
-**导语：** 先把 block 和 shared memory 的关系对齐，再看 stream 和异步重叠会更顺。
+先计算阶段放置与搬运成本，再看队列如何约束这些阶段。
 
-- [Group 1C: Distributed Communication and Memory Sharing | 1C: 多卡通信与显存共享](./1C.md)
-- [15. CUDA Execution Model | CUDA 执行模型](./15_CUDA_Execution_Model.md)
-- [16. Warp Block SharedMemory Basics | Warp、Block 与 Shared Memory 基础](./16_Warp_Block_SharedMemory_Basics.md)
+- [07 CPU与GPU异构调度](./07_CPU_GPU_Heterogeneous_Scheduling.md)：完整路径、依赖前缀与可隐藏时间。
+- [15 CUDA执行模型](./15_CUDA_Execution_Model.md)：区分内核内部任务组织与内核之间的队列安排。
+
+## Q1：不同 Stream 中的任务什么时候可以重叠？
+
+同一 Stream 内的任务按顺序执行，不同 Stream 之间还要满足数据依赖与资源条件。只有计算不依赖当前搬运的数据、且设备能同时提供相应资源时，才有机会重叠。例如，下一批输入搬运可以与当前批计算独立；当前批计算则必须等待自身输入就绪。
+
+下面比较两种依赖模型：忽略争用和提交开销时，独立阶段的重叠部分取两段时间的较小值，总时间取较大值；末尾同步开销仍串行加入。若计算依赖这次搬运，就使用两段时间之和。主图跨批窗口假设A输入已就绪，24 ms与34 ms不能直接作为单批请求的加速结论；完整两批工作量的对照在29节计算。
+
+### Q1 对照验证：只改变数据依赖，比较完成时间
+
+沿主图固定搬运10 ms、计算20 ms和末尾同步4 ms。独立时估算24 ms，相依时34 ms；再检查没有搬运与空窗口。
+
+
+```python
+import math
+
+
+def stream_timeline(
+    copy_ms: float, compute_ms: float, sync_ms: float, independent: bool = True,
+) -> dict:
+    """按两个资源可并发的阶段与末尾开销，返回估算ms；空窗口时间比为None。"""
+    if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+           for value in (copy_ms, compute_ms, sync_ms)):
+        raise ValueError("阶段时间须为有限非负实数")
+    if type(independent) is not bool:
+        raise ValueError("independent须为布尔值")
+    serial_ms = copy_ms + compute_ms + sync_ms
+    elapsed_ms = (max(copy_ms, compute_ms) if independent else copy_ms + compute_ms) + sync_ms
+    return {
+        "serial_ms": serial_ms, "estimated_elapsed_ms": elapsed_ms,
+        "hidden_ms": serial_ms - elapsed_ms,
+        "speedup": serial_ms / elapsed_ms if elapsed_ms else None,
+    }
+
+
+inputs = dict(copy_ms=10, compute_ms=20, sync_ms=4)
+independent = stream_timeline(**inputs, independent=True)
+dependent = stream_timeline(**inputs, independent=False)
+assert independent["serial_ms"] == 34
+assert independent["estimated_elapsed_ms"] == 24 and independent["hidden_ms"] == 10
+assert dependent["estimated_elapsed_ms"] == 34 and dependent["hidden_ms"] == 0
+assert stream_timeline(copy_ms=0, compute_ms=20, sync_ms=4)["speedup"] == 1
+assert stream_timeline(copy_ms=0, compute_ms=0, sync_ms=0)["speedup"] is None
+for name, result in (("独立数据", independent), ("相依数据", dependent)):
+    print(f"{name}: 完成于 {result['estimated_elapsed_ms']:g} ms，"
+          f"相对串行隐藏 {result['hidden_ms']:g} ms")
+
+```
+
+## Q2：怎样让消费者等待输入，同时保留其他重叠机会？
+
+事件（Event）是在某个流中记录的进度标记。搬运流在输入传输后记录事件，计算流等待该事件后再使用输入；设备侧的事件等待可只约束相关消费者，主机不必为此阻塞到整个设备空闲。主机若立即读取回传结果，则需确认对应传输已完成。
+
+对于本例主机—设备异步搬运，锁页内存（Pinned Memory）是固定在主机内存、供传输使用的缓冲区；主机输入缓冲区在传输完成前须保持有效且内容不变，设备输入缓冲区也须保留到消费者用完；只有生命周期和输入就绪都满足，才能安全复用。下面固定使用不同流，分别检查锁页缓冲、独立数据和并发资源，再从理想隐藏时间减去给定的暴露事件开销。开销等于或超过隐藏时间时，净节省可能为零或负数。
+
+### Q2 对照验证：逐项撤掉条件，再改变事件开销
+
+布尔值是给定条件，不执行真实事件记录或传输。比较缺少一项条件、开销相等和开销更大的结果。
+
+
+```python
+def overlap_candidate(
+    copy_ms: float, compute_ms: float, event_overhead_ms: float = 0.0,
+    pinned_memory: bool = True, independent: bool = True, concurrent_resources: bool = True,
+) -> dict:
+    """在本例不同流、锁页缓冲模型中，返回缺少条件与估算隐藏/净节省ms。"""
+    if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+           for value in (copy_ms, compute_ms, event_overhead_ms)):
+        raise ValueError("时间须为有限非负实数")
+    conditions = {"pinned_memory": pinned_memory, "independent": independent,
+                  "concurrent_resources": concurrent_resources}
+    if any(type(value) is not bool for value in conditions.values()):
+        raise ValueError("重叠条件须为布尔值")
+    missing = [name for name, value in conditions.items() if not value]
+    hidden = min(copy_ms, compute_ms) if not missing else 0.0
+    return {
+        "missing_conditions": missing, "ideal_hidden_ms": hidden,
+        "event_overhead_ms": event_overhead_ms,
+        "estimated_net_saved_ms": hidden - event_overhead_ms,
+    }
+
+
+inputs = dict(copy_ms=10, compute_ms=20, event_overhead_ms=1)
+report = overlap_candidate(**inputs)
+assert report["ideal_hidden_ms"] == 10 and report["estimated_net_saved_ms"] == 9
+for condition in ("pinned_memory", "independent", "concurrent_resources"):
+    missing = overlap_candidate(**inputs, **{condition: False})
+    assert missing["ideal_hidden_ms"] == 0
+    assert missing["estimated_net_saved_ms"] == -1
+    assert missing["missing_conditions"] == [condition]
+assert overlap_candidate(**(inputs | {"event_overhead_ms": 10}))["estimated_net_saved_ms"] == 0
+assert overlap_candidate(copy_ms=1, compute_ms=3, event_overhead_ms=3)["estimated_net_saved_ms"] == -2
+print(f"给定条件齐全：理想隐藏 {report['ideal_hidden_ms']:g} ms，"
+      f"计入事件开销后净节省 {report['estimated_net_saved_ms']:g} ms")
+
+```
+
+## Q3：怎样从暴露时间区分计算、搬运和等待？
+
+先把观察窗口划成互不重叠的计算、暴露搬运、暴露同步和空闲区间，再比较各类时间。占比最大的类别只是下一项检查的线索：计算时间长还需要核对计算量与效率，空闲时间长则要继续追查输入、依赖或主机提交。
+
+下面只接受已去除重叠的区间长度。不能把多个 Stream 的完整事件时长直接相加，也不能把最长类别直接当成已确认的瓶颈。
+
+### Q3 对照验证：用互不重叠的时间计算占比
+
+区间已按计算、暴露搬运、暴露同步与空闲互斥分类。分别改变最长类别；比例保留完整精度，仅在展示时四舍五入。
+
+
+```python
+def classify_timeline(
+    kernel_ms: float, exposed_copy_ms: float, exposed_sync_ms: float, idle_ms: float,
+) -> dict:
+    """返回互斥时间总长、最长类别和占比；并列时按输入类别顺序展示一个。"""
+    parts = {"kernel": kernel_ms, "copy": exposed_copy_ms, "sync": exposed_sync_ms, "idle": idle_ms}
+    if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+           for value in parts.values()):
+        raise ValueError("时间线字段须为有限非负实数")
+    total_ms = sum(parts.values())
+    if total_ms == 0:
+        raise ValueError("时间线总时间须大于0")
+    return {
+        "total_ms": total_ms, "dominant": max(parts, key=parts.get),
+        "fractions": {name: value / total_ms for name, value in parts.items()},
+    }
+
+
+cases = {
+    "kernel_longest": dict(kernel_ms=18, exposed_copy_ms=2, exposed_sync_ms=1, idle_ms=1),
+    "sync_longest": dict(kernel_ms=6, exposed_copy_ms=2, exposed_sync_ms=12, idle_ms=1),
+    "copy_longest": dict(kernel_ms=5, exposed_copy_ms=14, exposed_sync_ms=2, idle_ms=1),
+    "idle_longest": dict(kernel_ms=1, exposed_copy_ms=1, exposed_sync_ms=1, idle_ms=9),
+}
+reports = {name: classify_timeline(**values) for name, values in cases.items()}
+for name, expected in (("kernel_longest", "kernel"), ("sync_longest", "sync"),
+                       ("copy_longest", "copy"), ("idle_longest", "idle")):
+    assert reports[name]["dominant"] == expected
+    assert math.isclose(sum(reports[name]["fractions"].values()), 1.0)
+assert reports["kernel_longest"]["total_ms"] == 22
+assert reports["kernel_longest"]["fractions"]["kernel"] == 18 / 22
+assert classify_timeline(kernel_ms=1, exposed_copy_ms=1, exposed_sync_ms=0,
+                         idle_ms=0)["dominant"] == "kernel"
+for name, result in reports.items():
+    shares = {key: f"{value:.1%}" for key, value in result["fractions"].items()}
+    print(f"{name}: 总长 {result['total_ms']:g} ms，占比 {shares}")
+
+```
+
+## 继续检查重叠条件
+
+把估算接到真实运行时，分别记录输入就绪、任务提交和设备完成时刻，并注明所用资源。完整依赖链仍需等待，独立任务是否真正重叠要从执行轨迹判断；实际收益则由固定输入下的重复端到端计时核对。这里关注主机与设备之间的跨批搬运；单个内核内部从全局内存预取到共享内存的流水，使用的是块内数据就绪与覆盖顺序，继续见[Part04·09](../04_CUDA_and_System_Optimization/09_CUDA_Async_Copy_Pipeline.md)。
 
 ## 相关阅读
 
-**导语：** 把 stream 放进 profiling、缓存访问和调度视角里看，更容易判断吞吐瓶颈是怎么形成的。
+先在真实传输中核对等待和缓冲寿命，再扩展到多批次的完整依赖图。
 
-- [05. Triton 性能调优与基准测试 (Autotune & Profiling)](../03_Triton_Kernels/05_Triton_Autotune_and_Profiling.md)
-- [09. Triton PagedAttention | KV Cache 间接寻址](../03_Triton_Kernels/09_Triton_PagedAttention.md)
-- [12. Triton Memory Model and Debug | 内存模型、指针计算与 Debug 避坑指南](../03_Triton_Kernels/12_Triton_Memory_Model_and_Debug.md)
----
-## Q1：CUDA Stream 到底是什么，为什么它不是“自动加速器”？
-
-<details>
-<summary>点击展开查看解析</summary>
-
-CUDA Stream 本质上是任务的顺序队列，用来告诉 GPU 哪些操作按什么顺序执行。
-
-它不是魔法加速器，因为 stream 本身不会让某个 kernel 变快；它的价值在于**组织顺序**和**给并行重叠创造条件**。
-
-如果一个程序里所有任务都排在同一条队列上，很多事情就只能串行执行。只有把任务拆到不同 stream，或者把拷贝、计算、通信放进可重叠的阶段，才有机会把空转时间压下去。
-</details>
-### Q1小验证：stream 解决的是什么问题
-
-先把“队列”这个概念记住，再看重叠就容易多了。
-
-```python
-def stream_role(copy_ms, compute_ms, sync_ms):
-    # Stream 的本质不是名字，而是能否把搬运、计算和同步的时间重叠起来。
-    serial = copy_ms + compute_ms + sync_ms
-    overlap = max(copy_ms, compute_ms) + sync_ms
-    return serial, overlap
-
-cases = [(10, 20, 4), (4, 20, 4), (12, 8, 2)]
-for case in cases:
-    serial, overlap = stream_role(*case)
-    print(case, '->', {'serial': serial, 'overlap': overlap, 'speedup': round(serial / overlap, 2)})
-print('stream helps only when copy / compute / sync can overlap')
-
-```
-
-## Q2：为什么异步执行的核心是 overlap，而不是“多开几个任务”？
-
-<details>
-<summary>点击展开查看解析</summary>
-
-异步执行的收益不在于“任务更多”，而在于**把原本会等待的时间藏起来**。
-
-常见的重叠包括：
-- 数据搬运和计算重叠；
-- 前一个 kernel 和后一个 kernel 重叠；
-- 通信和计算重叠；
-- pipeline 的不同阶段重叠。
-
-如果这些阶段彼此完全依赖，就算开再多 stream 也没意义。真正有价值的异步，是把本来空着的硬件资源填起来，让 GPU 不必在搬运或同步上干等。
-</details>
-### Q2小验证：什么叫 overlap
-
-先分清“并发启动”和“真正重叠”不是一回事。
-
-```python
-def overlap_hint(copy_time, compute_time, sync_points=1):
-    # overlap 不是 yes/no，而是搬运和计算是否都足够长，能抵消同步代价。
-    gain = max(copy_time, compute_time) + sync_points - (copy_time + compute_time + sync_points)
-    return {'gain': gain, 'worth_it': gain < 0}
-
-for case in [(10, 20, 1), (2, 40, 1), (1, 3, 3)]:
-    print(case, '->', overlap_hint(*case))
-print('small copy or compute phases are harder to overlap effectively')
-
-```
-
-## Q3：为什么调度问题经常比单个算子更影响吞吐？
-
-<details>
-<summary>点击展开查看解析</summary>
-
-很多系统慢，不是因为某个算子本身特别差，而是因为调度让大量时间花在等待、同步和小碎操作上。
-
-典型场景包括：
-- kernel 太碎，launch 开销被放大；
-- 数据搬运没有和计算重叠；
-- 任务之间同步太频繁；
-- stream 组织不合理，导致本可以并行的阶段被串起来。
-
-所以看吞吐问题时，不能只盯着单个 kernel 的速度，还要看整个执行链是不是被调度拖住了。
-</details>
-### Q3小验证：先判断是不是调度问题
-
-如果单个算子不慢，但整体吞吐差，就先怀疑调度。
-
-```python
-def bottleneck_style(single_kernel_fast=True, whole_pipeline_slow=False, sync_points=0):
-    # 单算子快不代表整条流水线快，调度和同步同样会成为瓶颈。
-    score = 0
-    score += 2 if whole_pipeline_slow else 0
-    score += 1 if sync_points > 2 else 0
-    score += 1 if not single_kernel_fast else 0
-    return score
-
-plans = [
-    ('kernel_bound', True, False, 0),
-    ('schedule_bound', True, True, 3),
-    ('mixed', False, True, 2),
-]
-for name, fast, slow, sync_points in plans:
-    print(name, '-> bottleneck score', bottleneck_style(fast, slow, sync_points))
-print('pipeline-level bottlenecks are not visible from one kernel alone')
-
-```
-
-## ⚠️ 常见误区
-
-- stream 不是越多越好，关键是任务是否真的能重叠。
-- 异步执行不是取消等待，而是把等待藏到别的工作里。
-- 吞吐差不一定是 kernel 慢，也可能是调度方式有问题。
-- 先想 overlap，再想优化代码，通常更接近问题本质。
+- [Part04·10 Stream与传输](../04_CUDA_and_System_Optimization/10_PyTorch_CUDA_Streams_and_Transfer.md)：跨流事件、输入就绪与内存生命周期。
+- [29 CUDA Stream高级调度](./29_CUDA_Stream_Advanced_Scheduling.md)：显式依赖、同队列顺序和多批流水线。
+- [PyTorch 2.11 CUDA语义](https://docs.pytorch.org/docs/2.11/notes/cuda.html#cuda-streams)：重点看CUDA streams与Use pinned memory buffers，对照同步和锁页缓冲的要求。

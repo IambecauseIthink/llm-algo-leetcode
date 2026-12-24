@@ -1,12 +1,49 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="430" viewBox="0 0 1200 430" role="img" aria-labelledby="title desc">
-<title id="title">前向传播与反向传播的训练闭环</title><desc id="desc">展示输入经过前向计算得到 loss，再通过反向传播得到梯度并更新参数的关系。</desc>
-<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker><style>
-.title{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:27px;font-weight:700;fill:#0f172a}.sub{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:15px;fill:#475569}.head{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:18px;font-weight:700;fill:#111827}.body{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:14px;fill:#334155}.small{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:13px;fill:#475569}.box{stroke-width:2.5;rx:15}.line{stroke:#475569;stroke-width:3;fill:none;marker-end:url(#arrow)}
-</style></defs><rect width="1200" height="300" fill="#f8fafc"/><text x="55" y="52" class="title">训练闭环：前向计算、Loss 与梯度更新</text><text x="55" y="82" class="sub">前向产生可比较的结果，Loss 提供误差信号，反向传播把信号传回参数；中间状态支撑正确求导并影响训练显存。</text>
-<rect x="55" y="135" width="190" height="125" fill="#dbeafe" class="box" stroke="#3b82f6"/><text x="150" y="177" text-anchor="middle" class="head">输入数据</text><text x="150" y="210" text-anchor="middle" class="body">x / labels</text><text x="150" y="237" text-anchor="middle" class="small">进入模型</text>
-<rect x="285" y="135" width="190" height="125" fill="#dcfce7" class="box" stroke="#16a34a"/><text x="380" y="177" text-anchor="middle" class="head">前向传播</text><text x="380" y="210" text-anchor="middle" class="body">Linear → ReLU</text><text x="380" y="237" text-anchor="middle" class="small">保存必要中间状态</text>
-<rect x="515" y="135" width="190" height="125" fill="#fef3c7" class="box" stroke="#d97706"/><text x="610" y="177" text-anchor="middle" class="head">Loss</text><text x="610" y="210" text-anchor="middle" class="body">预测与目标比较</text><text x="610" y="237" text-anchor="middle" class="small">产生误差信号</text>
-<rect x="745" y="135" width="190" height="125" fill="#fce7f3" class="box" stroke="#db2777"/><text x="840" y="177" text-anchor="middle" class="head">反向传播</text><text x="840" y="210" text-anchor="middle" class="body">链式法则</text><text x="840" y="237" text-anchor="middle" class="small">得到各处梯度</text>
-<rect x="975" y="135" width="170" height="125" fill="#ede9fe" class="box" stroke="#7c3aed"/><text x="1060" y="177" text-anchor="middle" class="head">参数更新</text><text x="1060" y="210" text-anchor="middle" class="body">优化器</text><text x="1060" y="237" text-anchor="middle" class="small">进入下一轮</text>
-<path d="M245 197H275" class="line"/><path d="M475 197H505" class="line"/><path d="M705 197H735" class="line"/><path d="M935 197H965" class="line"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="470" viewBox="0 0 1500 470" role="img" aria-labelledby="title desc">
+<title id="title">Linear与ReLU前向保存及局部反向</title><desc id="desc">本页局部Function前向保存输入x、权重W与正值掩码；上游梯度先经ReLU门控形成G_z，线性局部反向读取x与W并返回输入、权重和偏置梯度。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker>
+<style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#172033}.title{font-size:28px;font-weight:700}.sub{font-size:18px;fill:#475569}.head{font-size:19px;font-weight:700}.body{font-size:18px}.small{font-size:16px;fill:#475569}.node{stroke-width:2;rx:12}.flow{stroke:#475569;stroke-width:2.5;fill:none;marker-end:url(#arrow)}.saved{stroke:#15803d;stroke-width:2.5;stroke-dasharray:7 5;fill:none;marker-end:url(#arrow)}</style></defs>
+<rect width="1500" height="470" fill="#f8fafc" data-layout-role="decoration"/>
+<text x="55" y="48" class="title" text-anchor="start">前向保存x、W与mask，反向据此形成三类梯度</text>
+<text x="55" y="80" class="sub" text-anchor="start">实线：数值或梯度；虚线：保存与读取。x形状为[N,Dᵢₙ]，W形状为[Dₒᵤₜ,Dᵢₙ]。</text>
+<rect x="55" y="110" width="260" height="70" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="185" y="137" class="head" text-anchor="middle">输入与参数</text>
+<text x="185" y="162" class="body" text-anchor="middle">x、W、b</text>
+<rect x="400" y="110" width="260" height="70" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="530" y="137" class="head" text-anchor="middle">线性变换</text>
+<text x="530" y="162" class="body" text-anchor="middle">z = x Wᵀ + b</text>
+<rect x="745" y="110" width="260" height="70" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="875" y="137" class="head" text-anchor="middle">ReLU</text>
+<text x="875" y="162" class="body" text-anchor="middle">y = max(0, z)</text>
+<rect x="1090" y="110" width="260" height="70" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="1220" y="137" class="head" text-anchor="middle">输出给后续网络</text>
+<text x="1220" y="162" class="body" text-anchor="middle">y</text>
+<path id="inputs-to-linear" d="M315 145H400" class="flow"/>
+<path id="linear-to-relu" d="M660 145H745" class="flow"/>
+<path id="relu-to-output" d="M1005 145H1090" class="flow"/>
+<rect x="55" y="220" width="260" height="70" class="node" fill="#dcfce7" stroke="#15803d"/>
+<text x="185" y="247" class="head" text-anchor="middle">保存x与W</text>
+<text x="185" y="272" class="body" text-anchor="middle">供线性层局部反向读取</text>
+<rect x="745" y="220" width="260" height="70" class="node" fill="#dcfce7" stroke="#15803d"/>
+<text x="875" y="247" class="head" text-anchor="middle">保存mask = (z &gt; 0)</text>
+<text x="875" y="272" class="body" text-anchor="middle">供ReLU反向读取</text>
+<path id="save-input-weight" d="M185 180V220" class="saved"/>
+<path id="save-relu-mask" d="M875 180V220" class="saved"/>
+<rect x="1090" y="335" width="260" height="80" class="node" fill="#fee2e2" stroke="#e11d48"/>
+<text x="1220" y="362" class="head" text-anchor="middle">接收上游梯度 Gᵧ</text>
+<text x="1220" y="387" class="body" text-anchor="middle">由外部损失与后续网络回传</text>
+<rect x="745" y="335" width="260" height="80" class="node" fill="#fef3c7" stroke="#d97706"/>
+<text x="875" y="362" class="head" text-anchor="middle">ReLU局部反向</text>
+<text x="875" y="387" class="body" text-anchor="middle">G_z = Gᵧ ⊙ mask</text>
+<rect x="400" y="335" width="260" height="80" class="node" fill="#fef3c7" stroke="#d97706"/>
+<text x="530" y="362" class="head" text-anchor="middle">线性层局部反向</text>
+<text x="530" y="387" class="body" text-anchor="middle">读取G_z、x与W</text>
+<path id="upstream-to-gate" d="M1090 375H1005" class="flow"/>
+<path id="gate-to-linear-backward" d="M745 375H660" class="flow"/>
+<path id="mask-to-backward" d="M875 290V335" class="saved"/>
+<path id="x-weight-to-backward" d="M315 255H530V335" class="saved"/>
+<rect x="55" y="330" width="260" height="115" rx="12" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/><text x="185" y="355" class="head" text-anchor="middle">返回x、W、b的梯度</text>
+<text x="185" y="381" class="body" text-anchor="middle">G_x = G_z W</text>
+<text x="185" y="405" class="body" text-anchor="middle">G_W = G_zᵀ x</text>
+<text x="185" y="429" class="body" text-anchor="middle">G_b = Σₙ G_z</text>
+<path id="return-three-gradients" d="M400 375H315" class="flow"/>
 </svg>

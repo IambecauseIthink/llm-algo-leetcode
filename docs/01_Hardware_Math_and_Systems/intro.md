@@ -1,73 +1,31 @@
 # Part 01: Hardware, Math, and Systems | 第一部分：硬件、数学与系统
 
-## Part Overview | Part 概览
+<a id="part-overview-part-概览"></a>
 
-本部分主线覆盖 33 个讨论题（01-33），共同把第零部分的基础能力连接到第二至第五部分的工程实现。其中 `01-10` 是基础主线，`11-20` 是延展主线，`21-33` 是同类扩展主线。正文默认 notebook-first，主线页尽量与 notebook 同页。
+模型权重要占多少显存，一次前向要做多少计算，运行时间为什么还会受访存和通信影响？Part 01 用 CPU 上的计算器、推导和给定记录核对这些关系，为后续实现和测量建立基础。
 
-Part 1 按 5 个专题组织：`1A`、`1B`、`1C`、`1D`、`1E` 分别承担数值基础、单卡硬件、多卡通信、异构调度和编译生态这五条主线。具体每组怎么读、怎么接后续 Part，由各组导航页分别说明。
+## Learning Path | 学习路线
 
-```mermaid
-flowchart TB
-    P1[Part 1]
+[01 数据类型与精度](./01_Data_Types_and_Precision.md)解释每个数占多少字节，[02 参数量与 FLOPs](./02_LLM_Params_and_FLOPs.md)把模型结构换算成存储与计算量，[03 GPU 架构与内存](./03_GPU_Architecture_and_Memory.md)说明这些工作会落到哪些设备资源上。三节合起来提供常用估算方法。其余各组按问题独立阅读。
 
-    subgraph C[内容分层]
-        L1[01-10 基础主线]
-        L2[11-20 延展主线]
-        L3[21-33 扩展主线]
-    end
+![Part 01 学习路线](../public/01_Hardware_Math_and_Systems/part01_learning_route.svg)
 
-    subgraph T[专题分组]
-        G1[1A 数值基础]
-        G2[1B 单卡硬件]
-        G3[1C 多卡通信]
-        G4[1D 执行与编程]
-        G5[1E 编译与生态]
-    end
+## Group Overview | 六组学习入口
 
-    P1 --> C
-    P1 --> T
-```
+| 学习组 | 能解释什么 |
+|:---|:---|
+| [1A 数值与规模](./1A.md) | 精度、参数量和稀疏结构怎样影响存储与计算。 |
+| [1B 单设备执行、内存与访存](./1B.md) | 工作集和 KV Cache 怎样占用显存，矩阵计算与访存怎样限制速度。 |
+| [1C 通信、并行与容错](./1C.md) | 多卡怎样切分状态、交换数据和恢复训练。 |
+| [1D 执行模型、异步调度与算子映射](./1D.md) | 工作怎样分配给主机、设备、线程、Warp、Block 和 Program。 |
+| [1E 编译与后端](./1E.md) | 计算图、形状和算子融合怎样影响后端执行。 |
+| [1F 硬件适配与系统约束](./1F.md) | 怎样在设备、软件支持、隔离和成本约束下比较候选。 |
 
-## Part Asset Overview | Part 资产总览
+## Topic Connections | 跨专题入口
 
-本章内容按 5 个主线组组织，后续页面也沿该结构继续扩展。
-
-> 导航说明：侧边栏和组级入口默认收起，先看总览，再点开具体组页。
-> 组页是知识包，不需要把整组一次性读完；先抓主线，再按需要查看同组章节页。
-> Part 1 不只是知识目录，也是 Part 2-5 的共同前置底座。
-> 说明：下表按“组页实际收录范围”统计；少数桥接页会在多个组里重复出现，用来服务不同阅读路径，不视为挂错。
-
-| 学习组 | 核心职责 | 当前内容映射 | 每组多少节 |
-|:---|:---|:---|:---|
-| [1A](./1A.md) | 建立数量级与资源账本 | [01](./01_Data_Types_and_Precision.md)、[02](./02_LLM_Params_and_FLOPs.md)、[21](./21_Quantization_Theory_and_INT4_INT8.md)、[22](./22_MoE_Parameter_and_Compute.md) | 4 |
-| [1B](./1B.md) | 识别单卡瓶颈与访存路径 | [03](./03_GPU_Architecture_and_Memory.md)、[04](./04_Attention_Memory_Optimization.md)、[11](./11_KV_Cache_and_Memory_Growth.md)、[12](./12_TensorCore_and_Mixed_Precision.md)、[13](./13_Profiling_and_Bottleneck_Analysis.md)、[14](./14_FlashAttention_Memory_Model.md)、[23](./23_TensorCore_Deep_Dive.md)、[24](./24_SRAM_Optimization_Techniques.md)、[25](./25_Sparse_Computation_and_Sparse_Attention.md) | 9 |
-| [1C](./1C.md) | 刻画多卡通信边界与切分代价 | [05](./05_Communication_Topologies.md)、[06](./06_VRAM_Calculation_and_ZeRO.md)、[20](./20_NCCL_and_AllReduce_Basics.md)、[26](./26_Parallel_Strategy_Decision_Framework.md)、[27](./27_Communication_Scheduling_Optimization.md)、[28](./28_Fault_Tolerance_and_Checkpointing.md) | 6 |
-| [1D](./1D.md) | 掌握运行时调度与算子映射 | [07](./07_CPU_GPU_Heterogeneous_Scheduling.md)、[08](./08_Programming_Models_CUDA_Triton.md)、[15](./15_CUDA_Execution_Model.md)、[16](./16_Warp_Block_SharedMemory_Basics.md)、[17](./17_CUDA_Stream_and_Asynchrony.md)、[18](./18_Triton_Block_Model.md)、[19](./19_Operator_Fusion_Introduction.md)、[29](./29_CUDA_Stream_Advanced_Scheduling.md)、[30](./30_Dynamic_Shape_Handling.md)、[31](./31_GPU_Virtualization_and_MIG.md) | 10 |
-| [1E](./1E.md) | 建立编译优化与选型判断 | [09](./09_AI_Compilers_and_Graph_Optimization.md)、[10](./10_Domestic_AI_Chips_Overview.md)、[19](./19_Operator_Fusion_Introduction.md)、[32](./32_TVM_MLIR_Deep_Practice.md)、[33](./33_TCO_and_Cost_Model.md) | 5 |
-
-## Learning Path | 学习路径
-
-Part 1 不只是知识目录，也是 Part 2 到 Part 5 的共同前置。阅读上可以按三层理解：`01-10` 是基础主线，`11-20` 是延展主线，`21-33` 是扩展主线。
-
-```mermaid
-flowchart LR
-    A[01-10 基础主线] --> B[11-20 延展主线]
-    B --> C[21-33 扩展主线]
-```
-
-### Recommended Order | 推荐顺序
-
-- 快速入门：先看 [1A](./1A.md) → [1B](./1B.md)
-- 系统学习：按 [1A](./1A.md) → [1B](./1B.md) → [1C](./1C.md) → [1D](./1D.md) → [1E](./1E.md) 顺序推进
-
-### Next Steps | 后续衔接
-
-- 先看 [1A](./1A.md)、[1B](./1B.md)，把精度、参数量、GPU 架构和访存直觉先立起来，主要服务 Part 2 / Part 3。
-- 先看 [1C](./1C.md)、[1D](./1D.md)，把通信、调度、block / warp / shared memory 和 Triton block model 理顺，主要服务 Part 3。
-- 先看 [1E](./1E.md)，再结合 [19](./19_Operator_Fusion_Introduction.md)、[32](./32_TVM_MLIR_Deep_Practice.md)、[33](./33_TCO_and_Cost_Model.md)，理解编译优化、算子融合、TCO，以及为什么后面会从 PyTorch 走到 Triton，再走到 CUDA，主要服务 Part 2 / Part 3。
+[模型架构与训练](../topic_discussion/model_architecture_and_training/intro.md)用这些估算解释模型结构与训练状态。[性能优化的测量与诊断方法](../topic_discussion/performance_optimization/methods/intro.md)把容量、带宽和执行路径的假设转成可验证的问题。量化、算子和部署等方向见[专题总导读](../topic_discussion/intro.md)。
 
 ## Environment Notes | 环境说明
 
-- 默认按 `CPU-first` 设计
-- 这里只写 Part 级统一前提，不点到具体节号
-- 少数页面如需 `GPU optional` 或 `GPU required`，以后续单页说明为准
+- **默认环境：** 使用 [`BASE-CPU`](../guide.md#base-cpu) 运行资源账本与机制练习。
+- **扩展实验：** 需要 GPU、编译工具链或多卡运行时的内容，按对应专题 Quickstart 准备环境。

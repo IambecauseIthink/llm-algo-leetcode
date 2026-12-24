@@ -1,37 +1,49 @@
-# 反向传播与训练机制深入阅读
+# 反向传播与训练机制问题链
 
-假设你接手的是一条新的训练链路：forward 能跑，loss 也有数，但你解释不清梯度到底怎么回去，为什么某些张量必须保留，为什么加了 checkpointing 以后显存下来了、训练节奏却变了。
+一次训练更新不是“调用一次 `backward()`”那么简单，而是一条连续依赖：
 
-这条线最重要的是按暴露顺序判断：先看梯度路径，再看保存点，再看显存和训练节奏怎样一起被 backward 改写。
+`参数与输入 → 前向状态 → 监督损失 → 局部反向与梯度汇合 → 有效更新 → 状态释放与候选判断`
 
-对应专题正文：[01 反向传播总览与计算图](./01_backpropagation_and_graph.md)。先建立梯度路径和保存边界。
+## 从损失确认训练闭环
 
-## 第一段：先把计算图看清
+参数必须参与前向计算，损失必须依赖这些参数，反向传播才会把监督信号传到 `.grad`，优化器才能改变下一次前向使用的参数。先画出这条依赖，再检查训练/验证模式和参数是否可训练。
 
-故事通常从最基础的问题开始：forward 看起来没问题，但一到 backward 就只剩 API 名字。第一步要先把计算图和梯度路径画清，知道梯度沿什么链路回传，哪些节点只是算子，哪些节点会决定后面必须保存什么状态。
+![一次训练更新中的依赖、状态与更新边界](../../public/topic_discussion/backpropagation_training_mechanism/training_update_loop.svg)
 
-这一步对应 [01 反向传播总览与计算图](./01_backpropagation_and_graph.md)。
+[01 训练闭环与计算图](./01_training_loop_and_computation_graph.md) 将全局依赖拆成可以逐项核对的对象与阶段。
 
-## 第二段：再把 autograd 和 attention backward 对上
+## 从局部反向确认梯度来源
 
-一旦进入 attention，问题就不再只是“梯度能不能回去”，而是“回去时到底保存了什么、重算了什么”。这时要去看 `grad_fn`、`saved_tensors` 和 attention 的 `dV -> dP -> dS -> dQ/dK` 链路。很多人真正卡住的不是公式，而是公式和执行路径没对上。
+反向传播在每个局部算子处将上游梯度与局部导数结合。分支、残差路径和共享参数会让多条贡献在同一输入或参数处相加；局部反向需要的前向状态则必须保存到相应消费者完成计算。
 
-这一步对应 [02 自动微分与 Attention 反向传播](./02_autograd_and_attention_backward.md)。
+[02 自动求导与 Transformer 反向传播](./02_autograd_and_transformer_backward.md) 解释 VJP、保存张量和 Transformer 局部梯度之间的关系。
 
-## 第三段：loss 对齐以后，显存账本才有意义
+## 让损失权重对应一次有效更新
 
-如果 `labels / mask / shift / ignore_index` 没对齐，后面的 loss 曲线本身就不可信。只有监督口径成立了，activation、参数、梯度和 optimizer state 的显存账本才值得继续分析。
+标签移位、损失掩码和有效 token 数决定梯度代表什么；微批次、梯度累积、损失缩放和调度器时钟决定这份梯度何时真正写入参数。不同长度的微批次不能只按累计次数除损失，必须与有效 token 分母对齐。
 
-这一步对应 [03 损失对齐与显存账本](./03_loss_alignment_memory_ledger.md)。
+![目标位置、损失归约与有效更新](../../public/topic_discussion/backpropagation_training_mechanism/supervision_effective_update.svg)
 
-## 第四段：checkpointing 与 offload 改的不是同一类代价
+[03 损失归约、梯度累积与有效更新](./03_loss_reduction_gradient_accumulation_effective_update.md) 将损失计算范围接到更新时钟。
 
-训练侧显存一高，最容易想到的就是 checkpointing 和 offload。但这两条线改的不是同一种东西：checkpointing 是重算换空间，offload 是搬运换空间。它们都能压显存，但会把训练节奏改成不同的样子。
+## 找到峰值时仍然驻留的状态
 
-这一步对应 [04 Checkpointing 与 Offload](./04_checkpointing_and_offload.md)。
+静态字节数不能说明运行时峰值。参数、激活、反向保存张量、梯度、优化器状态和工作区只有在同一阶段重叠时才共同形成容量压力。先标出创建、最后消费和释放时刻，再选择策略。
 
-## 第五段：最后回到训练节奏
+[04 训练状态生命周期](./04_training_state_lifecycle.md) 用阶段账本区分对象大小与峰值贡献。
 
-真正的闭环结束点不是“显存降了”，而是 accumulation、optimizer step、effective batch 和 profiling 口径都统一了。把这条故事走完以后，一个更像真实结论的说法通常不是“我们用了 checkpointing”，而是：梯度路径清楚、监督口径正确、activation 保存点明确，最终训练节奏和显存代价都能被解释。
+## 比较重算与搬运的代价
 
-这一步对应 [05 梯度累积、训练闭环与 Profiling](./05_accumulation_decision_profiling.md)，并回到 [Part 02 · 73 训练性能分析](../../02_PyTorch_Algorithms/73_Training_Performance_Analysis.md) → [Part 02 · 76 激活检查点与 Offload benchmark](../../02_PyTorch_Algorithms/76_Activation_Checkpoint_Offload_Benchmark.md) → [Part 02 · 75 显存预算压缩](../../02_PyTorch_Algorithms/75_Memory_Budget_Compression_Project.md) 验证。
+激活检查点通过少保存、多重算降低长期驻留；卸载通过改变驻留位置换取搬运。两者都需要保持输出和梯度一致，且必须把节省的显存与新增的时间放在同一工作负载下比较。
+
+![激活检查点与卸载的容量—时间交换](../../public/topic_discussion/backpropagation_training_mechanism/checkpointing_offload_comparison.svg)
+
+[05 激活检查点与卸载](./05_checkpointing_and_offload.md) 给出两条路径的选择条件。
+
+## 用正确性证据约束性能判断
+
+先检查输入与监督、梯度、更新语义、有限值和质量；这些条件成立后，峰值显存、单步时间和吞吐才可以用于判断候选。性能变好不能抵消错误梯度或质量退化。
+
+![训练候选从正确性到性能决策的证据门槛](../../public/topic_discussion/backpropagation_training_mechanism/training_evidence_gates.svg)
+
+[06 正确性、数值稳定与性能证据](./06_correctness_and_performance_evidence.md) 把机制检查转成可复测的候选记录。

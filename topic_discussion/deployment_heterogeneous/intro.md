@@ -1,43 +1,21 @@
-# 部署与异构系统（Deployment and Heterogeneous Systems）
+# 模型部署与异构执行（Model Deployment and Heterogeneous Execution）
 
-> 专题类型：横切支撑专题（建设中）　主服务目标：理解模型产物如何进入 backend，以及 CPU、GPU、NPU 与多级资源如何协同完成部署
+部署涉及模型文件、推理后端和目标设备。Task 0–3 讨论加载和运行，Task 4–6 比较版本变化、运行成本与发布后的回退方式。
 
-## 页面导语
+## 学习路线
 
-一个模型能够在 Notebook 中运行，并不等于它已经完成部署。部署阶段还要回答：模型以什么产物交付、由哪个 backend 加载、计算和数据搬运分别发生在哪里，以及这些选择是否满足延迟、吞吐、显存和可维护性要求。
+| 任务 | 要理解的问题 | 学习入口 |
+| --- | --- | --- |
+| Task 0 | 怎样确认部署用的是哪份权重、分词器和配置，服务接受什么输入？ | [模型文件与部署要求](https://hugging-infra.datawhale.cc/learn/deployment-heterogeneous/task-0.html) |
+| Task 1 | 同一候选在不同推理后端上为什么具有不同的加载条件和执行路径？ | [后端兼容与单机推理](https://hugging-infra.datawhale.cc/learn/deployment-heterogeneous/task-1.html) |
+| Task 2 | 目标设备是否支持候选，输入、权重、缓存和输出在哪里搬运、驻留与同步？ | [设备能力与数据路径](https://hugging-infra.datawhale.cc/learn/deployment-heterogeneous/task-2.html) |
+| Task 3 | 单实例不满足容量或服务目标时，应该复制、切分、分离阶段还是改变端—边—云放置？ | [多设备与分层服务](https://hugging-infra.datawhale.cc/learn/deployment-heterogeneous/task-3.html) |
+| Task 4 | 怎样证明部署命中了预期路径，并在版本或环境变化后发现质量与性能回归？ | [可观测性与发布回归](https://hugging-infra.datawhale.cc/learn/deployment-heterogeneous/task-4.html) |
+| Task 5 | 质量合格的候选是否同时满足容量、服务目标、成本和维护约束？ | [异构方案与成本](https://hugging-infra.datawhale.cc/learn/deployment-heterogeneous/task-5.html) |
+| Task 6 | 哪种方案能用保存的配置复跑，服务异常时怎样降级或切回旧版本？ | [部署交付与回退条件](https://hugging-infra.datawhale.cc/learn/deployment-heterogeneous/task-6.html) |
 
-本专题用于组织部署与异构执行的共同问题。它与量化专题有交叉，但量化只负责其中一种模型压缩和表示路径；本专题关注模型产物、运行时、设备协同、资源编排和端到端交付证据。
+## 按需查阅
 
-当前先建立专题边界和 Task 占位，具体 Notebook、硬件矩阵、backend 适配和真实部署项目将在后续逐步补齐。
+[问题链](./walkthrough.md)串起正文中的机制。[判断手册](./casebook.md)按常见现象整理排查线索。[实验资产表](./experiment_assets.md)汇总运行环境、样本和结果位置。[实验准备](./quickstart.md)说明运行前的环境检查。
 
-## 如何开始
-
-- 已有推理基础：先阅读[推理优化专题](../inference_optimization/intro.md)，理解请求、KV Cache、Serving 和 benchmark 的共同口径。
-- 已有量化基础：再阅读[量化与压缩专题](../quantization/intro.md)，区分量化方法、模型格式和部署 backend。
-- 已有多卡基础：补读[通信与并行专题](../communication_parallel/intro.md)，理解设备间通信、分片和资源协同。
-
-## Task 占位
-
-| Task | 核心问题 | 后续内容方向 | 验证出口 |
-|:---|:---|:---|:---|
-| Task0 | 模型、部署产物、推理框架和 backend 分别负责什么？ | 模型权重、量化文件、编译产物、运行时与服务层 | 能画出从模型产物到请求服务的链路 |
-| Task1 | 同一个模型为什么需要不同的 backend？ | Transformers、vLLM、SGLang、TensorRT-LLM、llama.cpp | 记录加载格式、执行路径和适用硬件 |
-| Task2 | CPU、GPU、NPU 如何分工，数据在哪里搬运？ | 主机—设备协同、PCIe、显存、统一内存和异构执行 | 记录搬运、计算、同步和端到端时间 |
-| Task3 | 多设备如何共享模型状态和服务资源？ | 分片、通信、调度、拓扑和故障边界 | 在固定 workload 下比较资源利用率与服务指标 |
-| Task4 | 如何形成可交付的部署结论？ | 环境矩阵、版本锁定、回归测试、监控和发布 | 输出部署报告与 `accept / tune / reject` 决策 |
-
-## 与现有专题的关系
-
-| 现有专题 | 本专题复用什么 | 本专题不替代什么 |
-|:---|:---|:---|
-| 推理优化 | 请求指标、KV Cache、Serving 和 benchmark | 不重新讲完整的推理机制路线 |
-| 量化与压缩 | 模型格式、低比特表示和量化部署输入 | 不把所有量化方法都归入部署问题 |
-| 通信与并行 | 设备拓扑、通信原语和并行策略 | 不替代多卡训练和通信专题 |
-| 性能分析 | trace、资源账本和回归证据 | 不以单次 smoke test 代替稳定 benchmark |
-| 多模态 | 多模态模型的部署输入和视觉 token 成本 | 不把视觉语言模型机制并入本专题 |
-
-## 当前建设状态
-
-- 已完成：专题占位、核心问题和与推理、量化、通信、多模态专题的边界说明。
-- 待补齐：backend 对比、异构执行 Notebook、部署环境矩阵、真实 GPU / NPU 实验和发布检查清单。
-- 当前不输出：没有固定模型、硬件、backend 和 workload 前，不给出部署性能排名。
+[异构部署路线图](../../docs/public/topic_discussion/deployment_heterogeneous/deployment_heterogeneous_roadmap.svg) · [异构部署知识图](../../docs/public/topic_discussion/deployment_heterogeneous/deployment_heterogeneous_knowledge_map.svg)。

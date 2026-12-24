@@ -1,12 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-labelledby="title desc">
-  <title id="title">量化推理部署决策流程</title>
-  <desc id="desc">从浮点 baseline 到真实量化 artifact，再到统一指标和部署决策。</desc>
-  <defs><marker id="a67" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#64748b"/></marker><style>.t{font:700 30px "Noto Sans SC","Microsoft YaHei",sans-serif;fill:#0f172a}.s{font:500 17px "Noto Sans SC","Microsoft YaHei",sans-serif;fill:#475569}.h{font:700 20px "Noto Sans SC","Microsoft YaHei",sans-serif;fill:#111827}.b{font:500 15px "Noto Sans SC","Microsoft YaHei",sans-serif;fill:#334155}.box{stroke-width:2.5;rx:18}.l{stroke:#64748b;stroke-width:3;fill:none;marker-end:url(#a67)}</style></defs>
-  <rect width="1200" height="560" fill="#f8fafc"/><text x="60" y="58" class="t">67：量化 artifact 是否值得进入部署</text><text x="60" y="90" class="s">先配对测量，再用格式、kernel、性能、显存和质量共同做决定。</text>
-  <rect x="55" y="190" width="190" height="145" class="box" fill="#dbeafe" stroke="#2563eb"/><text x="112" y="238" class="h">G0 浮点基线</text><text x="82" y="276" class="b">同模型 / workload</text><text x="82" y="302" class="s">记录速度、显存、质量</text>
-  <rect x="300" y="190" width="190" height="145" class="box" fill="#fef3c7" stroke="#d97706"/><text x="358" y="238" class="h">G1 真实量化</text><text x="327" y="276" class="b">加载 GPTQ / AWQ</text><text x="327" y="302" class="s">确认格式与 kernel</text>
-  <rect x="545" y="190" width="190" height="145" class="box" fill="#dcfce7" stroke="#16a34a"/><text x="598" y="238" class="h">统一指标</text><text x="572" y="276" class="b">TTFT / 吞吐 / 显存</text><text x="572" y="302" class="s">输出质量与误差</text>
-  <rect x="790" y="190" width="190" height="145" class="box" fill="#fce7f3" stroke="#db2777"/><text x="837" y="238" class="h">G2 对照</text><text x="812" y="276" class="b">另一格式或 backend</text><text x="812" y="302" class="s">一次只改变一项</text>
-  <rect x="1020" y="190" width="130" height="145" class="box" fill="#e0e7ff" stroke="#4f46e5"/><text x="1040" y="238" class="h">决策</text><text x="1040" y="276" class="b">接受</text><text x="1040" y="302" class="b">调优 / 拒绝</text>
-  <path d="M245 262H300" class="l"/><path d="M490 262H545" class="l"/><path d="M735 262H790" class="l"/><path d="M980 262H1020" class="l"/><text x="60" y="430" class="s">G0/G1 的 workload、硬件、backend 和 cache policy 固定；GGUF 走独立 backend 路径，不直接套用 GPTQ/AWQ 启动方式。</text><text x="60" y="470" class="s">没有真实 artifact、kernel 证据或任务质量时，只能报告链路检查，不能宣称量化收益。</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="600" viewBox="0 0 1240 600" role="img" aria-labelledby="title desc">
+<title id="title">固定请求比较同源浮点与量化部署</title><desc id="desc">同一模型与请求分别在浮点和量化路径运行，合并请求结果、实际路径与上游质量记录，再按给定条件形成部署判断。</desc>
+<defs><marker id="a" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#52657a"/></marker>
+<style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-size:15px;font-weight:400;fill:#334e68}.title{font-size:25px;font-weight:700;fill:#18324b}.h{font-size:18px;font-weight:600;fill:#18324b}.s{font-size:14px}.e{stroke:#52657a;stroke-width:2.5;fill:none;marker-end:url(#a)}.d{stroke:#7657a5;stroke-width:2;fill:none;stroke-dasharray:7 5;marker-end:url(#a)}</style></defs><rect width="1240" height="600" fill="#f8fafc"/><text x="620" y="43" text-anchor="middle" class="title">固定请求比较同源浮点与量化部署</text>
+<rect x="370" y="100" width="500" height="85" rx="13" fill="#e8f1fb" stroke="#3f78a8" stroke-width="2"/><text x="620" y="132" text-anchor="middle" class="h">同一模型与请求条件</text><text x="620" y="159" text-anchor="middle">版本、分词、并发、生成规则、后端与硬件</text>
+<rect x="80" y="275" width="270" height="90" rx="13" fill="#e8f6f1" stroke="#3f8b72" stroke-width="2"/><text x="215" y="307" text-anchor="middle" class="h">浮点基线</text><text x="215" y="334" text-anchor="middle">每轮保存请求与运行记录</text>
+<rect x="485" y="275" width="270" height="90" rx="13" fill="#fff3df" stroke="#b7791f" stroke-width="2"/><text x="620" y="307" text-anchor="middle" class="h">量化候选</text><text x="620" y="334" text-anchor="middle">同源产物，相同请求</text>
+<rect x="890" y="275" width="270" height="90" rx="13" fill="#f1edfb" stroke="#7657a5" stroke-width="2"/><text x="1025" y="307" text-anchor="middle" class="h">实际执行核对</text><text x="1025" y="334" text-anchor="middle">量化路径与回退情况</text>
+<path d="M450 185V225H215V275" class="e"/>
+<path d="M620 185V275" class="e"/>
+<path d="M755 320H890" class="e"/>
+<rect x="80" y="465" width="270" height="90" rx="13" fill="#e8f1fb" stroke="#3f78a8" stroke-width="2"/><text x="215" y="497" text-anchor="middle" class="h">来源质量记录</text><text x="215" y="524" text-anchor="middle">已有候选选择评测</text>
+<rect x="485" y="465" width="675" height="90" rx="13" fill="#f1edfb" stroke="#7657a5" stroke-width="2"/><text x="822.5" y="497" text-anchor="middle" class="h">配对指标与部署判断</text><text x="822.5" y="524" text-anchor="middle">先核对来源、执行与质量，再检查资源容许条件</text>
+<path d="M215 365V420H550V465" class="e"/>
+<path d="M620 365V465" class="e"/>
+<path d="M1025 365V465" class="e"/>
+<path d="M350 510H485" class="e"/>
+<text x="620" y="587" text-anchor="middle" class="s">运行先后多轮交换；是否加速由相对基线的实际变化判断</text>
 </svg>

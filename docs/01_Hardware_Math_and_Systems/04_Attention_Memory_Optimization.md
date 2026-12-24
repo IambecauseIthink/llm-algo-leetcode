@@ -14,9 +14,8 @@
 
 ## 本节导读
 
-生成式推理每生成一个 token，都要访问前面 token 的 Key / Value。序列变长时，KV Cache 会同时带来容量和带宽压力；而 MQA、GQA 通过减少 KV 头数改变缓存规模，但不会自动解决缓存分配、复用和服务调度问题。
-本节沿着“注意力结构 → KV Cache 成本 → 运行时组织”展开：先用公式和小张量理解 MHA 的缓存增长，再比较 MQA / GQA 如何改变 KV 头数，最后区分结构压缩与缓存管理对系统成本的不同影响。完成后，你应能根据层数、序列长度、并发和 KV 头数估算缓存规模，并解释不同优化作用在哪一类成本上。
-学完本节后，你可以从 KV Cache 的组成、增长方式和共享方式出发，判断一个优化是在减少缓存表示，还是在改善缓存组织与复用。
+注意力机制的显存压力来自长期保存的键值缓存（KV Cache）、计算期间的临时工作集，以及服务运行时的缓存组织。减少状态量、减少临时读写和改善物理放置解决的是不同问题。
+本节先做问题分类：头部共享或表示压缩改变长期状态量，FlashAttention 改变临时工作集与读写，PagedAttention 改变缓存的物理组织。完成后，你应能区分 MHA、MQA、GQA、MLA、FlashAttention 与 PagedAttention 分别改变哪一类成本；长期 KV Cache 容量账本在第 11 节展开，临时工作集模型在第 14 节展开。
 
 **关键词：** `MHA`, `MQA`, `GQA`
 
@@ -26,17 +25,15 @@
 ---
 
 ## 前置阅读
-**导语：** 先回顾 GPU 内存层级和 MHA/GQA 的基本结构，再理解 KV Cache 如何随层数、序列长度和并发增长，以及架构变体与运行时组织分别改变了什么。
+**导语：** 先回顾数据表示、GPU 内存层级和缩放点积注意力，再比较三类显存杠杆。
 
 - [Part 01 · 01 数据类型与精度](./01_Data_Types_and_Precision.md)
 - [Part 01 · 03 GPU 架构与显存](./03_GPU_Architecture_and_Memory.md)
-- [Part 02 · 04 Attention（MHA / GQA）](../02_PyTorch_Algorithms/04_Attention_MHA_GQA.md)
-  
+- [Part 00 · 16 Attention Mechanism Intro | 注意力机制导论](../00_Prerequisites/16_Attention_Mechanism_Intro.md)
+
 ---
 ## Q1：自回归生成中，标准多头注意力（MHA）的 KV Cache 如何形成显存与带宽压力？
 
-<details>
-<summary>点击展开查看解析</summary>
 
 标准多头注意力（MHA）为每一层、每个历史 token 保存 K 和 V。理论字节数可以写成：
 
@@ -56,7 +53,7 @@ KV Cache bytes = 2 × batch × layers × seq_len × kv_heads × head_dim × dtyp
 | `kv_heads` | K/V 头数 | 近似线性增长，GQA / MQA 会改变它 |
 | `head_dim` | 单个头的维度 | 近似线性增长 |
 | `dtype_bytes` | 每个元素的字节数 | 近似线性增长，FP16 / BF16 通常为 2 |
-</details>
+
 ### Q1小验证：观察 KV Cache 随序列长度的变化
 
 把上下文长度翻倍，再看缓存大小是不是也近似翻倍。
@@ -84,8 +81,6 @@ print('seq_len doubled -> theoretical KV Cache ratio:', doubled / base)
 
 ## Q2：MQA (Multi-Query Attention) 和 GQA (Grouped-Query Attention) 是如何通过架构改进缓解 KV Cache 压力的？
 
-<details>
-<summary>点击展开查看解析</summary>
 
 为了减少需要搬运的数据量，研究人员改变了 Attention 的投影结构：
 
@@ -105,7 +100,7 @@ print('seq_len doubled -> theoretical KV Cache ratio:', doubled / base)
 | MHA | H | H | 1 | 每个 Query 头对应独立 K/V 头 | KV Cache 最大 |
 | GQA | H | G | G/H | 多个 Query 头共享一组 K/V 头 | 需要匹配的模型结构或 checkpoint |
 | MQA | H | 1 | 1/H | 所有 Query 头共享一组 K/V 头 | 表达能力和任务质量可能受影响 |
-</details>
+
 ### Q2小验证：头数变化为什么会直接影响缓存
 
 固定上下文长度，只改变 KV 头数，看看缓存怎么缩。
@@ -127,55 +122,58 @@ assert ratios == {'MHA': 1.0, 'GQA': 0.25, 'MQA': 1 / 32}
 print('head-sharing ratios are theoretical cache ratios; speed and quality require a real workload')
 ```
 
-## Q3：为什么 MLA 能通过 latent 表示压缩 KV Cache？
+## Q3：MLA 缓存更紧凑的表示后，怎样计算注意力分数？
 
-<details>
-<summary>点击展开查看解析</summary>
+多头潜在注意力（Multi-head Latent Attention，MLA）把 K 和 V 的内容信息联合压缩为低维向量，称为潜在表示（latent）。它与 GQA 的区别在于：GQA 减少 K/V 头数，MLA 改变保存的表示。以内容键为例，若潜在向量为 $c$，上投影矩阵为 $U_K$，则展开后的键是 $k=U_Kc$。上投影就是把较短向量映射回计算所需的较宽表示。
 
-MLA（Multi-Head Latent Attention）是以 DeepSeek-V2/V3 为代表的一类 latent attention 设计，目标是在保留有效注意力信息的同时压缩 KV Cache 表示。具体缓存格式、RoPE 处理和收益取决于模型实现。
+计算内容分数时，可以先恢复键，再与查询 $q$ 点积；也可以利用矩阵乘法结合律，先变换查询：
+```text
+qᵀ (U_K c) = (U_Kᵀ q)ᵀ c
+```
+第二条路径直接读取历史潜在向量，与变换后的查询计算分数。这样，保存压缩表示并不意味着每轮都必须展开全部历史 K/V；相应投影也可以与查询侧、输出侧的计算合并，称为矩阵吸收。两条路径的算术操作和临时张量不同，需根据实际实现比较成本。
 
-**机制与原理**：
-1. **低秩压缩**：模型不直接缓存完整的 K 和 V，而是保存更紧凑的 latent 表示。
-2. **动态恢复**：计算 Attention 时，通过投影路径恢复参与点积所需的表示，减少长期驻留的数据量。
-3. **RoPE 解耦**：位置信息与内容信息采用不同路径处理，具体缓存项取决于实现。
+旋转位置编码（RoPE）通过与位置相关的旋转表示 token 位置，直接插入内容键会影响上述合并。因此，DeepSeek-V2 将内容与位置分开处理，缓存共享潜在向量和一份携带 RoPE 的位置键。下面只核对内容分数的代数等价关系；位置键与潜在向量共同占用的缓存字节数在[第11节](./11_KV_Cache_and_Memory_Growth.md)计算。机制来源见 [DeepSeek-V2 第2.1节](https://arxiv.org/html/2405.04434v5#S2.SS1)。
 
-MLA 是用额外的表示变换和恢复计算换取更小的缓存，不应直接推导出固定的速度或质量收益。这里的比例模型不使用具体 DeepSeek checkpoint 的 latent 维度，结果只能说明“压缩—恢复计算”的关系，不能预测某个真实模型的显存。是否值得，要结合 latent 维度、RoPE 处理、backend 和固定 workload 验证。
-</details>
-### Q3小验证：压缩比例与额外计算的权衡
+### Q3小验证：先恢复键与先变换查询是否得到相同分数
 
-改变 latent 表示的压缩比例，比较缓存单位数和重构代理量；结果只表达机制数量级，不等同于真实模型的显存、延迟或质量收益。
+设查询有4个元素，潜在向量有2个元素，上投影矩阵为4行2列。先恢复得到键 $[2,3,5,1]$，与查询点积得9；再把查询变换为 $[3,1]$，与潜在向量点积，也得到9。修改查询或潜在向量后，两种算法应继续一致。
+
 
 ```python
-def mla_gain(seq_len, kv_heads, compression_ratio=0.5):
-    """用比例模型展示 MLA latent 表示压缩带来的数量级变化。
-
-    这不是 MLA 的完整 cache 公式，也不代表实际质量、吞吐或 kernel FLOPs。
-    reconstruction_units_proxy 只是额外恢复路径的教学代理。
-    """
-    if seq_len <= 0 or kv_heads <= 0 or not 0 < compression_ratio <= 1:
-        raise ValueError('seq_len、kv_heads 必须为正数，compression_ratio 必须在 (0, 1]')
-    base = 2 * seq_len * kv_heads
-    compressed = base * compression_ratio
-    reconstruction_units = compressed * 2
+def latent_content_scores(query, latent, key_projection):
+    """比较单头内容分数的两种计算顺序；矩阵按行保存，省略缩放与位置分支。"""
+    if not query or not latent or len(key_projection) != len(query):
+        raise ValueError("上投影矩阵的行数须等于非空查询的维度，潜在向量须非空")
+    if any(len(row) != len(latent) for row in key_projection):
+        raise ValueError("上投影矩阵的列数须等于潜在向量的维度")
+    restored_key = [sum(w * c for w, c in zip(row, latent)) for row in key_projection]
+    transformed_query = [
+        sum(query[i] * key_projection[i][j] for i in range(len(query)))
+        for j in range(len(latent))
+    ]
     return {
-        'base_units': base,
-        'compressed_units': round(compressed, 2),
-        'saving_ratio': round(1 - compression_ratio, 2),
-        'reconstruction_units_proxy': round(reconstruction_units, 2),
-        'evidence_level': 'teaching_proxy',
+        "restored_key": restored_key,
+        "transformed_query": transformed_query,
+        "restore_then_score": sum(q * k for q, k in zip(query, restored_key)),
+        "transform_then_score": sum(q * c for q, c in zip(transformed_query, latent)),
     }
 
-for case in [(1024, 32, 0.5), (4096, 32, 0.25), (4096, 16, 0.25)]:
-    print(case, '->', mla_gain(*case))
-assert mla_gain(4096, 32, 0.25)['saving_ratio'] == 0.75
-print('reconstruction_units_proxy 只是额外恢复路径的教学代理，不是 MLA kernel FLOPs')
+
+query = [1, -1, 2, 0]
+latent = [2, 3]
+key_projection = [[1, 0], [0, 1], [1, 1], [2, -1]]
+scores = latent_content_scores(query, latent, key_projection)
+assert scores["restored_key"] == [2, 3, 5, 1]
+assert scores["transformed_query"] == [3, 1]
+assert scores["restore_then_score"] == scores["transform_then_score"] == 9
+print(scores)
+changed = latent_content_scores([2, 0, -1, 1], [-1, 4], key_projection)
+assert changed["restore_then_score"] == changed["transform_then_score"] == -11
 
 ```
 
-## Q4：PagedAttention 如何用分页管理减少 KV Cache 的空间浪费？
+## Q4：PagedAttention按页分配后，预留与尾页浪费怎样变化？
 
-<details>
-<summary>点击展开查看解析</summary>
 
 除了修改模型架构，系统层面的缓存管理同样重要。早期推理实现常为每个请求预留连续空间，但生成长度不可预知，长短请求混合时容易造成预留浪费和空间组织困难。
 
@@ -187,66 +185,72 @@ print('reconstruction_units_proxy 只是额外恢复路径的教学代理，不�
 **收益**：
 PagedAttention 改变的是缓存的分配和寻址方式，不是 KV 表示本身；实际并发收益还取决于 block size、调度、kernel、prefix sharing 和 workspace。
 
+用长度64、96、128、320、512的五个请求作对照：每个请求连续预留512个位置，共2560个槽位；按128个位置一页分配，分别需要1、1、1、3、4页，共1280个槽位。有效位置共1120个，分页后的利用率为87.5%，其余12.5%是尾页空槽。每个请求的K/V表示保持不变，比较的只是分配槽位。
+
+尾页也有代价：单个长度129的请求，若连续方案恰好预留129个位置，只需129个槽位；分页却需两页、共256个槽位。因此页大小与连续方案的预留规则要一起给出，不能从前一组例子推断所有输入都更省。
+
 需要把两类系统机制分开：PagedAttention 主要解决物理 block 的分配、寻址和回收；Prefix Cache / RadixAttention 主要解决不同请求之间的共享前缀复用。前者回答“缓存放在哪里”，后者回答“已有前缀能否重复使用”。
 
 | 机制 | 主要解决的问题 | 观察指标 |
 | --- | --- | --- |
 | PagedAttention | 请求内部的 block 分配、寻址与回收 | 空间利用率、碎片、可容纳请求数 |
 | Prefix Cache / RadixAttention | 请求之间的共享前缀复用 | 命中率、复用 token 数、prefill 节省 |
-</details>
-### Q4小验证：分页后的显存利用率
 
-比较连续预留与按 block 向上取整后的槽位；结果只观察空间利用率，不等同于 vLLM 的真实 block allocator 或服务吞吐。
+### Q4小验证：同时核对预留减少与尾页代价
+
+先复现2560／1280个槽位、87.5%利用率与12.5%空槽，再比较长度128与129的边界。长度、页大小和连续预留上限均为正整数；槽位模型不执行真实分配或测量服务吞吐。
+
 
 ```python
-def contiguous_reserved_tokens(lengths, max_len):
-    """模拟每个请求预留 max_len 个连续 token 槽位。"""
-    if not lengths or max_len <= 0:
-        raise ValueError('lengths 不能为空，max_len 必须为正数')
-    if any(length <= 0 or length > max_len for length in lengths):
-        raise ValueError('每个请求长度必须在 (0, max_len] 内')
+def contiguous_reserved_tokens(lengths: list | tuple, max_len: int) -> int:
+    """每个请求预留max_len个词元槽；非空长度序列及预留上限均为正整数。"""
+    if (not isinstance(lengths, (list, tuple)) or not lengths
+            or type(max_len) is not int or max_len <= 0):
+        raise ValueError("须提供非空长度序列和正整数预留上限")
+    if any(type(length) is not int or not 0 < length <= max_len for length in lengths):
+        raise ValueError("每个请求长度须为不超过预留上限的正整数")
     return len(lengths) * max_len
 
 
-def paged_reserved_tokens(lengths, block_size):
-    """模拟按固定 block_size 向上取整后的分页 token 槽位。"""
-    if not lengths or block_size <= 0:
-        raise ValueError('lengths 不能为空，block_size 必须为正数')
-    if any(length <= 0 for length in lengths):
-        raise ValueError('请求长度必须为正数')
+def paged_reserved_tokens(lengths: list | tuple, block_size: int) -> int:
+    """逐请求按页向上取整，返回总词元槽数；长度与页大小均为正整数。"""
+    if (not isinstance(lengths, (list, tuple)) or not lengths
+            or type(block_size) is not int or block_size <= 0):
+        raise ValueError("须提供非空长度序列和正整数页大小")
+    if any(type(length) is not int or length <= 0 for length in lengths):
+        raise ValueError("请求长度须为正整数")
     return sum(((length + block_size - 1) // block_size) * block_size for length in lengths)
+
 
 lengths = [64, 96, 128, 320, 512]
 max_len = max(lengths)
 block_size = 128
-contiguous = contiguous_reserved_tokens(lengths, max_len)
-paged = paged_reserved_tokens(lengths, block_size)
+contiguous = contiguous_reserved_tokens(lengths=lengths, max_len=max_len)
+paged = paged_reserved_tokens(lengths=lengths, block_size=block_size)
 utilization = sum(lengths) / paged
 waste = 1 - utilization
+assert sum(lengths) == 1120
+assert contiguous == 2560 and paged == 1280
+assert utilization == 0.875 and waste == 0.125
+assert paged_reserved_tokens(lengths=[128], block_size=128) == 128
 
-print(f'Contiguous reservation: {contiguous} tokens')
-print(f'Paged reservation: {paged} tokens')
-print(f'Paged utilization: {utilization:.1%}')
-print(f'Paged waste: {waste:.1%}')
-assert paged <= contiguous
-assert 0 < utilization <= 1
+tail_contiguous = contiguous_reserved_tokens(lengths=[129], max_len=129)
+tail_paged = paged_reserved_tokens(lengths=[129], block_size=128)
+assert tail_contiguous == 129 and tail_paged == 256
+assert tail_paged - tail_contiguous == 127
+
+print(f"五请求：连续预留 {contiguous} 槽，分页 {paged} 槽；"
+      f"利用率 {utilization:.1%}，尾页空槽 {waste:.1%}")
+print(f"长度129：按需连续预留 {tail_contiguous} 槽，分页 {tail_paged} 槽")
 
 ```
 
 ---
 
 ## 相关阅读
-本节可以从注意力原理继续接到真实模型实现、FlashAttention、PagedAttention 和推理性能分析。
-- [Attention Is All You Need](https://arxiv.org/abs/1706.03762)：回到 MHA 的原始结构和缩放点积注意力。
-- [FlashAttention](https://arxiv.org/abs/2205.14135)：理解 IO-aware 分块如何降低 Attention 的显存访问。
-- [vLLM PagedAttention](https://arxiv.org/abs/2309.06180)：了解 KV Cache 分页管理如何进入真实推理服务。
-- [22. vLLM PagedAttention](../02_PyTorch_Algorithms/22_vLLM_PagedAttention.md)：观察 block 分配与分页寻址的机制模拟。
-- [24. SGLang RadixAttention](../02_PyTorch_Algorithms/24_SGLang_RadixAttention.md)：观察 Radix Tree 如何组织共享前缀。
-- [34. Prefix Caching and Chunked Prefill](../02_PyTorch_Algorithms/34_Prefix_Caching_and_Chunked_Prefill.md)：连接前缀复用与分块预填充。
-- [37. KV Cache Scheduling](../02_PyTorch_Algorithms/37_KV_Cache_Scheduling.md)：继续学习多请求缓存调度。
+本节之后分别进入 KV 容量、Attention 工作集和头数表示机制。
 - [Part 01 · 11 KV Cache 与显存增长](./11_KV_Cache_and_Memory_Growth.md)
 - [Part 01 · 14 FlashAttention 显存模型](./14_FlashAttention_Memory_Model.md)
-- [09. Triton PagedAttention | KV Cache 间接寻址](../03_Triton_Kernels/09_Triton_PagedAttention.md)
-- [08. Triton Flash Attention | 真正的 Flash Attention 前向算子](../03_Triton_Kernels/08_Triton_Flash_Attention.md)
+- [Part 02 · 04 Attention（MHA / MQA / GQA）](../02_PyTorch_Algorithms/04_Attention_MHA_GQA.md)
 
 ---

@@ -1,54 +1,130 @@
-name: Deploy VitePress site to Pages
+name: Build and Deploy to EdgeOne
 
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
-  build:
+  build-and-deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Setup Node
+
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22.11.0'
           cache: npm
-          cache-dependency-path: docs/package-lock.json
-      - name: Setup Pages
-        uses: actions/configure-pages@v4
-      - name: Install dependencies
-        working-directory: ./docs
-        run: npm ci
-      - name: Build with VitePress
-        working-directory: ./docs
-        run: npm run docs:build
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/.vitepress/dist
+          cache-dependency-path: package-lock.json
 
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    needs: build
-    runs-on: ubuntu-latest
-    name: Deploy
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Install dependencies
+        run: npm ci
+
+      # 保留你原版的 Python 检查
+      - name: Check SVG layout regressions
+        working-directory: ./
+        run: python tools/check_svg_layout.py
+
+      # 保留 8GB 内存限制，防止构建 400 多节教程时崩溃
+      - name: Build project
+        env:
+          EDGEONE: 1
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run docs:build
+
+      # 使用官方给的部署命令，填入实际目录和项目名
+      - name: Deploy to EdgeOne
+        shell: bash
+        run: |
+          if [ -z "${EDGEONE_API_TOKEN:-}" ]; then
+            echo "::error::EDGEONE_API_TOKEN is not configured."
+            exit 1
+          fi
+
+          deploy_log="$(mktemp)"
+          trap 'rm -f "$deploy_log"' EXIT
+          for deploy_attempt in 1 2 3; do
+            echo "EdgeOne deployment attempt ${deploy_attempt}/3"
+            if npx --yes edgeone@1.7.11 makers deploy docs/.vitepress/dist \
+                -n hugging-infra -t "$EDGEONE_API_TOKEN" >"$deploy_log" 2>&1; then
+              cat "$deploy_log"
+              exit 0
+            else
+              deploy_status=$?
+            fi
+            cat "$deploy_log"
+
+            # Token probing can report InvalidToken after a transient API 5xx.
+            # The CLI's fetch and Axios paths format HTTP failures differently.
+            if ! grep -Eq 'API request failed \(5[0-9]{2}\)|Request failed with status code 5[0-9]{2}([^0-9]|$)' "$deploy_log" \
+                || [ "$deploy_attempt" -eq 3 ]; then
+              exit "$deploy_status"
+            fi
+
+            retry_delay=$((deploy_attempt * 30))
+            echo "EdgeOne API returned 5xx. Retrying in ${retry_delay}s."
+            sleep "$retry_delay"
+          done
+        env:
+          EDGEONE_API_TOKEN: ${{ secrets.EDGEONE_API_TOKEN }}
+# name: Deploy VitePress site to Pages
+
+# on:
+#   push:
+#     branches: [main, master]
+#   workflow_dispatch:
+
+# permissions:
+#   contents: read
+#   pages: write
+#   id-token: write
+
+# concurrency:
+#   group: pages
+#   cancel-in-progress: false
+
+# jobs:
+#   build:
+#     runs-on: ubuntu-latest
+#     steps:
+#       - name: Checkout
+#         uses: actions/checkout@v4
+#         with:
+#           fetch-depth: 0
+#       - name: Setup Node
+#         uses: actions/setup-node@v4
+#         with:
+#           node-version: 20
+#           cache: npm
+#           cache-dependency-path: package-lock.json
+#       - name: Setup Pages
+#         uses: actions/configure-pages@v4
+#       - name: Install dependencies
+#         run: npm ci
+#       - name: Check SVG layout regressions
+#         working-directory: ./
+#         run: python tools/check_svg_layout.py
+#       - name: Build with VitePress
+#         env:
+#           NODE_OPTIONS: --max-old-space-size=8192
+#         run: npm run docs:build
+#       - name: Upload artifact
+#         uses: actions/upload-pages-artifact@v3
+#         with:
+#           path: docs/.vitepress/dist
+
+#   deploy:
+#     environment:
+#       name: github-pages
+#       url: ${{ steps.deployment.outputs.page_url }}
+#     needs: build
+#     runs-on: ubuntu-latest
+#     name: Deploy
+#     steps:
+#       - name: Deploy to GitHub Pages
+#         id: deployment
+#         uses: actions/deploy-pages@v4

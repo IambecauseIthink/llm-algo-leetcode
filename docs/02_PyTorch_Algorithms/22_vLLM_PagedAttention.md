@@ -1,5 +1,5 @@
 # 22. vLLM PagedAttention | vLLM 分页注意力
-**难度：** Hard | **环境：** CPU-first | **标签：** `推理优化`, `KV Cache`, `PagedAttention` | **目标人群：** 推理优化学习者
+**难度：** Hard | **环境：** [CPU 主线](#runtime-environment) | **标签：** `推理优化`, `KV Cache`, `PagedAttention` | **目标人群：** 理解注意力与 KV 缓存的学习者
 
 > 🚀 **云端运行环境**
 >
@@ -13,26 +13,31 @@
 
 ## 本节导读
 
-在线推理服务里，请求不会整齐地一起开始、一起结束：有的 prompt 很短，有的上下文很长，有的很快生成完，有的还在继续 decode。如果仍然按最大长度给每个请求预留整块 KV Cache，显存会被大量浪费，GPU 也会因为静态 batch 里的空洞而等待。
+在线推理服务里，请求不会整齐地一起开始、一起结束：有的提示很短，有的上下文很长，有的已生成完，有的还在逐词元解码。如果仍然按最大长度给每个请求预留整块 KV Cache，未使用的预留容量会限制同时容纳的请求数。
 
-PagedAttention 的思路是把 KV Cache 像分页内存一样管理：物理显存切成固定大小的 block，每个请求只维护一张逻辑到物理的 block table。prefill 时按需申请，decode 跨块时再补新 block，真正计算时再按表拼回逻辑连续的缓存。本节会用一个简化管理器模拟这条链路，看清 vLLM 为什么能支撑高吞吐在线 serving。
+分页注意力（PagedAttention）把键值缓存（KV Cache）放入固定大小的物理块，并用块表（block table）记录请求位置到物理存储的映射。理解按需分配、跨块扩容与释放后，就能计算尾块余量，并判断空间收益来自哪里。
 
 **关键词：** `PagedAttention`, `KV cache`, `block table`
 
 ---
 
+<a id="runtime-environment"></a>
+
+## 运行环境
+
+- **基础练习：** 使用 [BASE-CPU](../guide.md#base-cpu)，运行本页题目与测试。
+
 ## 前置阅读
 
-**导语：** 先理解单步解码如何读取 KV Cache，再把连续缓存和分页 block 的管理方式放到同一条请求链路中比较。
-- [21. Decoding Strategies | 解码策略](./21_Decoding_Strategies.md)
-- [P1: 11. KV Cache and Memory Growth | KV Cache 与显存增长](../01_Hardware_Math_and_Systems/11_KV_Cache_and_Memory_Growth.md)
-- [20. FlashAttention Sim | FlashAttention 模拟](./20_FlashAttention_Sim.md)
+先理解 KV Cache 随序列长度增长的容量变化，以及 MHA/GQA 如何决定每个 token 保存的 K/V 状态；再观察分页 Block 如何管理这些状态。
+- [Part 01 · 11. KV Cache and Memory Growth | KV Cache 与显存增长](../01_Hardware_Math_and_Systems/11_KV_Cache_and_Memory_Growth.md)
+- [Part 02 · 04. MHA / GQA | 多头注意力与分组查询注意力](./04_Attention_MHA_GQA.md)
 
 ---
 
-### Step 1: KV Cache 为什么需要分页
-在线请求的长度和结束时间并不相同，如果每个请求都按最大长度预留连续 KV Cache，就会同时产生未使用尾部和难以复用的空闲空间。PagedAttention 把显存切成固定大小的 Block，按请求实际长度增长，并用 Block Table 记录逻辑位置到物理 Block 的映射。
-本节先观察分页布局和 Block 生命周期；前缀共享与请求调度属于后续机制。
+## Step 1： PagedAttention 如何组织逻辑与物理 KV Cache
+在线请求的长度和结束时间并不相同，如果每个请求都按最大长度预留连续 KV Cache，就会同时产生未使用尾部和难以复用的空闲空间。PagedAttention 的输入是请求 token 与缓存预算，处理方式是按需分配固定大小的物理 Block，并用 Block Table 记录逻辑位置到物理 Block 的映射；输出是可继续增长、可回收的缓存布局。
+这里的块是容纳若干词元 K/V 的存储单位，不是 Transformer 模型块，也不是 CUDA 线程块。页内逻辑位置连续，物理块编号可以不连续。
 
 | 管理方式 | 如何分配 KV Cache | 主要问题或收益 |
 |---|---|---|
@@ -44,38 +49,43 @@ PagedAttention 的思路是把 KV Cache 像分页内存一样管理：物理显�
 
 ![PagedAttention 的 KV Cache 管理总览](../public/02_PyTorch_Algorithms/22_paged_attention_overview.svg)
 
-### Step 2: 物理 Block 的分配与生命周期
-`BlockTable` 的状态会随着请求推进而变化：prefill 建立初始映射，decode 只在跨过边界时扩容，请求完成后释放物理块。先沿着这个生命周期观察状态变化，再进入管理器实现。
+## Step 2：有效缓存长度怎样触发块分配
+
+预填充（Prefill）处理提示词并建立初始缓存；解码（Decode）处理新位置并追加它的 K/V。设每块容纳四个词元，六个有效位置占两块，处理第七、第八个位置仍使用尾块，处理第九个位置才需要第三块。采样出一个新词元不等于它的 K/V 已经写入，二者在生成循环中相差一次处理时机。
+
+块表负责逻辑位置到物理存储的映射，分配器负责取得与归还物理块。一次扩容若因容量不足失败，请求长度和块表应保持原样，不能只更新其中一个。
 
 | 阶段 | 输入 | 状态变化 | 需要检查的边界 |
-|---|---|---|---|
-| Prefill | prompt 长度 | 申请多个物理 Block | 空闲 Block 是否足够 |
-| Decode | 新增 token | 跨边界时追加 Block | 扩容失败时状态是否回滚 |
-| Release | 已完成请求 | 归还 Block 并清空块表 | 是否重复释放 |
-| Reuse | 新请求 | 使用已释放的物理 Block | 物理 Block 是否允许不连续 |
+| --- | --- | --- | --- |
+| 预填充 | 已处理提示长度 | 按块大小向上取整分配 | 资源不足不留下半分配 |
+| 解码追加 | 新处理的位置 | 尾块满后再申请新块 | 失败不增加有效长度 |
+| 释放 | 不再使用的请求 | 清空映射并归还专有块 | 重复释放应报错 |
+| 再分配 | 新请求 | 使用池内空闲物理块 | 物理编号不要求连续 |
 
-### Step 3: Block Table 如何组织逻辑缓存
+## Step 3： Block Table 如何把逻辑访问映射到物理缓存
 
-用三个相互配合的数据结构表示分页缓存：物理池保存 Block，Block Table 保存逻辑到物理的映射，管理器负责分配、释放和按需扩容。
+分页缓存需要把逻辑 token 顺序与非连续物理空间对应起来。物理 Block 池保存缓存，映射表保存逻辑位置到物理位置的关系，分配器负责按需取得和释放物理 Block；例如块大小为四、有效长度为六，即使块表是 `[7,2]`，前四个位置也来自物理块 7，后两个位置来自物理块 2；不能按物理编号排序。这里描述每请求独占块，跨请求共享还要增加引用管理。
 
 | 数据结构 | 作用 | 应保持的不变量 |
 |---|---|---|
-| `physical_pool` | 保存物理 KV Block | 一个物理索引对应一个池内 Block |
-| `block_table` | 逻辑 Block 到物理 Block 的映射 | 不应出现无效或重复的物理索引 |
-| `free_blocks` | 管理尚未分配的物理 Block | 已分配 Block 不应同时出现在其中 |
-| `seq_len` | 判断尾块和 decode 扩容边界 | 与当前逻辑 token 数一致 |
+| 物理 Block 池 | 保存物理 KV Block | 一个物理索引对应一个池内 Block |
+| 逻辑—物理映射表 | 记录逻辑 Block 到物理 Block 的映射 | 本页独占分配中不出现无效或重复索引 |
+| 空闲 Block 集合 | 管理尚未分配的物理 Block | 已分配 Block 不应同时出现在其中 |
+| 逻辑序列长度 | 判断尾块和 Decode 扩容边界 | 与当前逻辑 token 数一致 |
 
 ![PagedAttention 块表图](../public/02_PyTorch_Algorithms/22_paged_attention_blocks.svg)
 
-### Step 4: 实现并验证分页缓存管理器
+## Step 4： 实现并验证分页缓存管理器
 
-本 Step 把前面的布局和生命周期落到 `KVCacheManager`。题目区先完成理论容量、Block 分配与回收、跨边界扩容和逻辑缓存拼装；`acquire_prefix` / `release_prefix` 的 Prefix Cache 共享作为可选扩展。
+本题用 CPU 张量模拟固定块池；理论容量函数计入完整 K/V 维度，存储池则只保留用于检查位置顺序的二维教学数据。你需要根据容量、边界和逻辑顺序，完成 Prefill 分配、Decode 跨块扩容、逻辑缓存恢复；释放骨架已提供，并通过测试检查状态是否保持一致。
 
-| 实现对象 | 需要完成的机制 | 验证重点 |
-|---|---|---|
-| 容量账本 | 计算单 token、单 Block 和总 KV Cache 容量 | K/V、层数、KV heads 和 dtype 字节数 |
-| Block 生命周期 | 实现 prefill 分配、decode 扩容、release 回收 | OOM 时状态不被部分修改 |
-| 逻辑缓存读取 | 按 Block Table 恢复逻辑 token 顺序 | 物理块不连续时仍能正确拼装 |
+| TODO / 函数 | 学习者完成的机制 | 必须满足的约束 | 测试证据 |
+|---|---|---|---|
+| TODO 1<br>`estimate_kv_cache_bytes` | 计算单 token、单 Block 和总容量 | 同时计入 K/V、层数、KV Head 和数据类型 | 容量账本测试 |
+| TODO 2<br>`allocate_for_prefill` | 向上取整并选择待提交物理块 | OOM 与重复分配不改变请求和空闲池 | Prefill 与原子 OOM 测试 |
+| TODO 3<br>`allocate_for_decode` | 识别追加 token 是否跨越 Block 边界 | 仅跨界时申请；失败时长度和块表不变 | Decode 边界与回滚测试 |
+| TODO 4<br>`get_physical_cache` | 按逻辑映射表恢复缓存顺序 | 不按物理索引排序，并截断尾块 | 非连续物理块恢复测试 |
+
 
 
 ```python
@@ -85,17 +95,24 @@ from typing import Dict, List, Tuple
 
 
 ```python
-# TODO 0：计算 KV Cache 理论容量
 def estimate_kv_cache_bytes(num_blocks: int, block_size: int, num_layers: int, num_kv_heads: int, head_dim: int, dtype_bytes: int = 2) -> Dict[str, int]:
     """估算 KV Cache 理论容量；不代表 vLLM allocator 的实际峰值。"""
-    # TODO 0：计算单 token 的 K/V 字节数、单 block 字节数和总容量。
-    # kv_bytes_per_token = ???；kv_bytes_per_block = ???；total_cache_bytes = ???。
-    # layout_shape = ???；其中 layout 是 [num_layers, 2(K/V), num_kv_heads, block_size, head_dim]。
-    raise NotImplementedError("请先完成 TODO 代码！")
+    values = (num_blocks, block_size, num_layers, num_kv_heads, head_dim, dtype_bytes)
+    if any(value <= 0 for value in values):
+        raise ValueError('所有容量维度和 dtype_bytes 都必须为正数')
+    # TODO 1（容量账本）：依次计算单 token、单 Block 和整个池的理论容量。
+    # kv_bytes_per_token = ???
+    # kv_bytes_per_block = ???
+    # total_cache_bytes = ???
+    raise NotImplementedError('TODO 1：请完成 KV Cache 容量账本')
+    layout_shape = [num_layers, 2, num_kv_heads, block_size, head_dim]
+    return {'kv_bytes_per_token': kv_bytes_per_token, 'kv_bytes_per_block': kv_bytes_per_block, 'total_cache_bytes': total_cache_bytes, 'layout_shape': layout_shape}
 
 
 class Request:
-    """记录请求长度以及逻辑块到物理块的映射。"""
+    """记录逻辑序列长度，以及逻辑 Block 到物理 Block 的映射。
+
+    `block_table[i]` 是第 i 个逻辑 Block 对应的物理索引；物理索引不要求连续。"""
 
     def __init__(self, request_id: int, prompt_len: int):
         if request_id < 0 or prompt_len <= 0:
@@ -106,220 +123,176 @@ class Request:
         self.block_table: List[int] = []
 
 class KVCacheManager:
-    """用空闲块列表模拟 KV Cache 的分配、扩容、释放和恢复。"""
+    """用空闲块列表模拟 KV Cache 的分配、扩容、释放和恢复。
+
+    这里的物理池只保存教学用张量，不等同于 vLLM 的真实 KV Cache layout。"""
     def __init__(self, num_blocks: int, block_size: int, head_dim: int):
+        if num_blocks <= 0 or block_size <= 0 or head_dim <= 0:
+            raise ValueError('num_blocks、block_size 和 head_dim 必须为正数')
         self.num_blocks = num_blocks
         self.block_size = block_size
         self.head_dim = head_dim
-        
+
         # 模拟预分配一块大显存池 (vLLM 会在 GPU 上分配几 GB)
         # 形状: [num_blocks, block_size, head_dim]
         self.physical_kv_cache = torch.zeros(num_blocks, block_size, head_dim)
-        
+
         # 跟踪哪些物理块被占用了
         self.free_blocks: List[int] = list(range(num_blocks))
-        # 可选扩展：prefix_key -> {'block_ids': [...], 'refcount': n}
-        self.prefix_cache: Dict[Tuple[int, ...], dict] = {}
-
-    def acquire_prefix(self, prefix_tokens: List[int]) -> List[int]:
-        """可选扩展：为相同 token 前缀共享物理 Block。"""
-        # 扩展 A（Prefix Cache）：规范化 prefix_key，命中时增加引用计数；
-        # 未命中时按需申请 Block，并记录 block_ids 与 refcount。
-        raise NotImplementedError("请先完成 Prefix Cache 扩展！")
-
-    def release_prefix(self, prefix_tokens: List[int]):
-        # 扩展 B（Prefix Cache）：引用计数归零后归还物理 Block。
-        raise NotImplementedError("请先完成 Prefix Cache 扩展！")
-
     def allocate_for_prefill(self, req: Request):
         """
         请求刚进来时 (Prefill阶段)，为它的 Prompt 长度分配所需的全部 Block
         """
-        # ==========================================
-        # TODO 1: 计算需要的 block 数量
-        # 提示: 向上取整 (seq_len / block_size)；needed_blocks = ???
-        # 已有 block_table 的请求不能重复 Prefill；prompt_len 必须为正数。
-        # ==========================================
+        if req.block_table:
+            raise ValueError('请求已经完成 Prefill，不能重复分配')
+        # TODO 2（Prefill 分配）：先计算目标块数，再选择待提交的物理块。
         # needed_blocks = ???
-        
-        # ==========================================
-        # TODO 2: 从 free_blocks 中弹出对应数量的 block 索引，
-        # 并追加到请求的 block_table 中
-        # 如果 free_blocks 不够了，抛出 RuntimeError("OOM")
-        # ==========================================
-        # allocated_blocks = ???；block_id = ???；req.block_table = ???
-        # 先确认空闲块足够，再修改 free_blocks 和 block_table，避免 OOM 后半分配。
-        pass
+        # allocated_blocks = ???
+        raise NotImplementedError('TODO 2：请完成 Prefill 原子分配')
+        if len(self.free_blocks) < needed_blocks:
+            raise RuntimeError('OOM')
+        del self.free_blocks[:needed_blocks]
+        req.block_table.extend(allocated_blocks)
 
     def allocate_for_decode(self, req: Request):
         """
         自回归生成时 (Decode阶段)，检查序列长度。
         如果当前最后一个 Block 满了，则按需分配 1 个新 Block。
         """
-        req.seq_len += 1  # 长度加 1
-        
-        # ==========================================
-        # TODO 3: 判断是否刚好需要跨入新的一块 Block？
-        # 条件：加 1 后的 seq_len 除以 block_size 余数是多少？
-        # ==========================================
-        # new_seq_len = ???；is_new_block_needed = ???
-        # 先检查资源，再提交 seq_len 和 block_table；OOM 时请求状态必须保持不变。
-        
-        # 如果需要，尝试分配 1 个新的物理 Block 放入块表
-        # if is_new_block_needed:
-        #    if not self.free_blocks: ...
-        #    new_block_id = ???；req.block_table.append(new_block_id)
-        pass
+        # TODO 3（Decode 扩容）：计算追加后的长度，并判断是否进入新 Block。
+        # new_seq_len = ???
+        # is_new_block_needed = ???
+        raise NotImplementedError('TODO 3：请判断 Decode 是否跨越 Block 边界')
+        if is_new_block_needed:
+            if not self.free_blocks:
+                raise RuntimeError('OOM')
+            req.block_table.append(self.free_blocks.pop(0))
+        req.seq_len = new_seq_len
 
-    # TODO 4：计算请求的 Block 占用报告（答案区保留任务标记，下面填入参考实现）
     def allocation_report(self, req: Request) -> Dict[str, float]:
         """报告逻辑 token、已分配 token、尾块浪费和利用率。"""
-        # TODO 4：使用 allocated_tokens = ???；unused_tail_tokens = ???；utilization = ???。
-        raise NotImplementedError("请先完成 TODO 代码！")
+        allocated_tokens = len(req.block_table) * self.block_size
+        unused_tail_tokens = allocated_tokens - req.seq_len
+        utilization = req.seq_len / allocated_tokens if allocated_tokens else 0.0
+        return {'logical_tokens': req.seq_len, 'allocated_tokens': allocated_tokens, 'unused_tail_tokens': unused_tail_tokens, 'utilization': utilization}
 
     def release_request(self, req: Request):
         """释放请求占用的物理块，并清空其块表。"""
-        # TODO 5：先记录并校验 released_block_ids，再归还 free_blocks。
-        # released_block_ids = ???；free_block_count = ???。
-        # 重复释放应报错或明确拒绝，不能把同一物理块加入 free_blocks 两次。
-        pass
+        released_block_ids = list(req.block_table)
+        if not released_block_ids:
+            raise ValueError('请求没有可释放的物理块，可能已经释放')
+        if len(set(released_block_ids)) != len(released_block_ids):
+            raise ValueError('block_table 不能包含重复物理块')
+        if any(block_id < 0 or block_id >= self.num_blocks for block_id in released_block_ids):
+            raise ValueError('请求包含越界物理块')
+        if any(block_id in self.free_blocks for block_id in released_block_ids):
+            raise ValueError('请求包含已释放的物理块')
+        self.free_blocks.extend(released_block_ids)
+        self.free_blocks.sort()
+        req.block_table.clear()
 
-    # TODO 6：恢复逻辑连续 Cache（答案区保留任务标记，下面填入参考实现）
     def get_physical_cache(self, req: Request) -> torch.Tensor:
         """根据块表恢复逻辑连续的 KV Cache。"""
-        # TODO 6：只读取 req.block_table 中的物理块，并截断到 req.seq_len。
-        # ==========================================
-        # blocks = ???；cat_blocks = ???；logical_cache = ???
+        if not req.block_table:
+            raise ValueError('请求没有可读取的物理块')
+        if any(block_id < 0 or block_id >= self.num_blocks for block_id in req.block_table):
+            raise ValueError('block_table 包含越界物理块')
+        # TODO 4（逻辑恢复）：按 Block Table 顺序读取并沿 token 维拼接。
+        # blocks = ???
+        # cat_blocks = ???
+        raise NotImplementedError('TODO 4：请恢复逻辑连续的 KV Cache')
         return cat_blocks[:req.seq_len]
 
 
 ```
 
-### 测试
+## 测试
 
 运行下面的测试单元，确认 prefill / decode / cache 拼装三段链路都正确。
 
 ```python
-# 运行此单元格以测试你的实现
-def test_paged_attention_manager():
-    try:
-        # Case 1: 典型 Prefill + Decode + Cache 拼装
-        manager = KVCacheManager(num_blocks=10, block_size=4, head_dim=64)
-        print("初始化内存池...")
-
-        for bad_request in ((-1, 2), (1, 0)):
-            try:
-                Request(request_id=bad_request[0], prompt_len=bad_request[1])
-                raise AssertionError('非法请求参数未被拒绝')
-            except ValueError:
-                pass
-        print("✅ Request 输入校验通过！")
-
-        req1 = Request(request_id=1, prompt_len=6)
-        manager.allocate_for_prefill(req1)
-        assert len(req1.block_table) == 2, "长度 6 的请求应分配 2 个 Block！"
-        assert len(manager.free_blocks) == 8, "池中应该剩下 8 个空闲块！"
-        print(f"✅ Prefill 测试通过！Req1 分配的块表: {req1.block_table}")
-
-        manager.allocate_for_decode(req1)
-        assert len(req1.block_table) == 2, "生成第 7 个 token 时不应该分配新块！"
-
-        manager.allocate_for_decode(req1)
-        manager.allocate_for_decode(req1)
-        assert len(req1.block_table) == 3, "生成第 9 个 token 时应当分配了第 3 个新块！"
-        assert len(manager.free_blocks) == 7, "池中应该剩下 7 个空闲块！"
-        print(f"✅ Decode 动态分配测试通过！Req1 最新块表: {req1.block_table}")
-
-        for block_id, value in zip(req1.block_table, [1.0, 2.0, 3.0]):
-            manager.physical_kv_cache[block_id].fill_(value)
-        cache = manager.get_physical_cache(req1)
-        assert cache.shape == (9, 64), f"拼装出来的连续 Cache 形状不对，应为 (9, 64)，实为 {cache.shape}"
-        assert torch.all(cache[:4] == 1.0), "第 1 个 Block 未正确拼装！"
-        assert torch.all(cache[4:8] == 2.0), "第 2 个 Block 未正确拼装！"
-        assert torch.all(cache[8:] == 3.0), "第 3 个 Block 的截断拼装不正确！"
-        print("✅ Cache 拼装测试通过！多块物理缓存被正确恢复为逻辑连续序列。")
-
-        # Case 2: 恰好跨越 block 边界时，Decode 应该分配新块，并正确截断最后一块
-        manager2 = KVCacheManager(num_blocks=4, block_size=4, head_dim=8)
-        req2 = Request(request_id=2, prompt_len=4)
-        manager2.allocate_for_prefill(req2)
-        assert len(req2.block_table) == 1, "长度 4 的请求应只分配 1 个 Block！"
-        manager2.allocate_for_decode(req2)
-        assert len(req2.block_table) == 2, "长度 5 的请求应分配第 2 个 Block！"
-        manager2.physical_kv_cache[req2.block_table[0]].fill_(7.0)
-        manager2.physical_kv_cache[req2.block_table[1]].fill_(8.0)
-        cache2 = manager2.get_physical_cache(req2)
-        assert cache2.shape == (5, 8), f"拼装出来的连续 Cache 形状不对，应为 (5, 8)，实为 {cache2.shape}"
-        assert torch.all(cache2[:4] == 7.0), "边界块的前 4 个 token 不正确！"
-        assert torch.all(cache2[4:] == 8.0), "边界块的最后 1 个 token 不正确！"
-        print("✅ 边界分配与截断测试通过！")
-
-        # Case 3: OOM 分支必须抛出 RuntimeError
-        oom_manager = KVCacheManager(num_blocks=1, block_size=4, head_dim=8)
-        oom_req = Request(request_id=3, prompt_len=5)
+# 机制测试：容量、跨块扩容、逻辑映射、原子失败与释放。
+def test_request_and_ledger_contract():
+    """验证请求输入契约与 KV Cache 容量账本。"""
+    for bad_request in ((-1, 2), (1, 0)):
         try:
-            oom_manager.allocate_for_prefill(oom_req)
-        except RuntimeError as e:
-            assert "OOM" in str(e), "OOM 异常信息不正确！"
-            print("✅ OOM 测试通过！")
-        else:
-            raise AssertionError('显存池不足时应该抛出 RuntimeError("OOM")！')
-        # Case 4: Prefill OOM 不应留下半分配状态
-        atomic_manager = KVCacheManager(num_blocks=2, block_size=4, head_dim=8)
-        atomic_req = Request(request_id=4, prompt_len=9)
-        free_before = list(atomic_manager.free_blocks)
-        try:
-            atomic_manager.allocate_for_prefill(atomic_req)
-        except RuntimeError as e:
-            assert 'OOM' in str(e), '应明确报告 OOM'
-            assert atomic_req.block_table == [], 'OOM 后请求不应保留半分配块'
-            assert atomic_manager.free_blocks == free_before, 'OOM 后空闲池不应被部分消耗'
-            print('✅ Prefill 原子 OOM 测试通过！')
-        else:
-            raise AssertionError('资源不足时必须抛出 OOM')
-
-        ledger = estimate_kv_cache_bytes(num_blocks=4, block_size=4, num_layers=2, num_kv_heads=8, head_dim=16, dtype_bytes=2)
-        assert ledger['kv_bytes_per_token'] == 1024, 'K/V 两份缓存账本计算不正确'
-        assert ledger['total_cache_bytes'] == 16384, 'Block 池总容量计算不正确'
-        reusable_manager = KVCacheManager(num_blocks=3, block_size=4, head_dim=8)
-        reusable_req = Request(request_id=5, prompt_len=5)
-        reusable_manager.allocate_for_prefill(reusable_req)
-        allocated_before_release = list(reusable_req.block_table)
-        report = reusable_manager.allocation_report(reusable_req)
-        assert report['allocated_tokens'] == 8, '已分配 token 账本不正确'
-        assert report['unused_tail_tokens'] == 3, '尾块浪费计算不正确'
-        assert round(report['utilization'], 3) == 0.625, 'Block 利用率计算不正确'
-        reusable_manager.release_request(reusable_req)
-        assert reusable_req.block_table == [], '释放后请求块表应为空'
-        assert reusable_manager.free_blocks == [0, 1, 2], '释放后的 Block 应可复用'
-        try:
-            reusable_manager.release_request(reusable_req)
+            Request(request_id=bad_request[0], prompt_len=bad_request[1])
         except ValueError:
-            pass
-        else:
-            raise AssertionError('重复释放请求应明确报错')
-        rollback_manager = KVCacheManager(num_blocks=1, block_size=4, head_dim=8)
-        rollback_req = Request(request_id=6, prompt_len=4)
-        rollback_manager.allocate_for_prefill(rollback_req)
-        old_seq_len = rollback_req.seq_len
-        try:
-            rollback_manager.allocate_for_decode(rollback_req)
-        except RuntimeError:
-            assert rollback_req.seq_len == old_seq_len, 'Decode OOM 后 seq_len 不应改变'
-            print('✅ Decode OOM 回滚测试通过！')
-        else:
-            raise AssertionError('Decode 跨块时应触发 OOM')
-        print('✅ KV Cache 账本与释放复用测试通过！')
+            continue
+        raise AssertionError('非法请求参数应被拒绝')
+    ledger = estimate_kv_cache_bytes(4, 4, 2, 8, 16, 2)
+    assert ledger['kv_bytes_per_token'] == 1024
+    assert ledger['total_cache_bytes'] == 16384
 
-        print("\n✅ All Tests Passed! PagedAttention 内存管理逻辑验证通过。")
+def test_prefill_and_decode_growth():
+    """验证 Prefill 分配和 Decode 跨 Block 边界扩容。"""
+    manager = KVCacheManager(num_blocks=4, block_size=4, head_dim=8)
+    req = Request(request_id=1, prompt_len=4)
+    manager.allocate_for_prefill(req)
+    assert len(req.block_table) == 1
+    manager.allocate_for_decode(req)
+    assert req.seq_len == 5 and len(req.block_table) == 2
 
-    except NotImplementedError:
-        print("请先完成 TODO 部分的代码！")
-        raise
-    except Exception as e:
-        # 只把 TODO 未完成单独提示；断言、类型和状态错误保留原始异常，便于定位。
-        print(f"❌ 测试失败: {type(e).__name__}: {e}")
-        raise
+def test_logical_cache_reconstruction():
+    """验证非连续物理块按逻辑 Block 顺序恢复。"""
+    manager = KVCacheManager(num_blocks=4, block_size=2, head_dim=2)
+    req = Request(request_id=2, prompt_len=3)
+    req.block_table = [3, 1]
+    manager.physical_kv_cache[3].fill_(3.0)
+    manager.physical_kv_cache[1].fill_(1.0)
+    cache = manager.get_physical_cache(req)
+    assert cache.shape == (3, 2)
+    assert torch.all(cache[:2] == 3.0) and torch.all(cache[2:] == 1.0)
+
+def test_oom_is_atomic():
+    """验证 Prefill OOM 不会留下半分配状态。"""
+    manager = KVCacheManager(num_blocks=1, block_size=4, head_dim=8)
+    req = Request(request_id=3, prompt_len=5)
+    free_before = list(manager.free_blocks)
+    try:
+        manager.allocate_for_prefill(req)
+    except RuntimeError as error:
+        assert 'OOM' in str(error)
+    else:
+        raise AssertionError('资源不足时应抛出 OOM')
+    assert req.block_table == [] and manager.free_blocks == free_before
+
+def test_release_and_reuse():
+    """验证尾块账本、释放和物理 Block 复用。"""
+    manager = KVCacheManager(num_blocks=3, block_size=4, head_dim=8)
+    req = Request(request_id=4, prompt_len=5)
+    manager.allocate_for_prefill(req)
+    report = manager.allocation_report(req)
+    assert report['unused_tail_tokens'] == 3
+    manager.release_request(req)
+    assert req.block_table == [] and manager.free_blocks == [0, 1, 2]
+
+def test_single_token_blocks_and_decode_rollback():
+    """块大小为一时每个位置都扩容；OOM 不改变长度与映射。"""
+    manager = KVCacheManager(num_blocks=2, block_size=1, head_dim=2)
+    req = Request(request_id=6, prompt_len=1)
+    manager.allocate_for_prefill(req)
+    manager.allocate_for_decode(req)
+    assert req.seq_len == 2 and len(req.block_table) == 2
+    before = (req.seq_len, list(req.block_table), list(manager.free_blocks))
+    try:
+        manager.allocate_for_decode(req)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("跨块扩容应报告 OOM")
+    assert (req.seq_len, req.block_table, manager.free_blocks) == before
+
+
+def test_paged_attention_manager():
+    """汇总运行分页缓存的容量、扩容、映射、OOM 与释放测试。"""
+    test_request_and_ledger_contract()
+    test_prefill_and_decode_growth()
+    test_logical_cache_reconstruction()
+    test_oom_is_atomic()
+    test_release_and_reuse()
+    test_single_token_blocks_and_decode_rollback()
+    print('✅ PagedAttention 机制测试通过：账本、扩容、映射、OOM 和回收均通过。')
 
 
 test_paged_attention_manager()
@@ -328,20 +301,20 @@ test_paged_attention_manager()
 
 ---
 
-🛑 **STOP HERE** 🛑
-<br><br><br><br><br><br><br><br><br><br>
-> 请先尝试自己完成代码并跑通测试。<br>
-> 如果你正在 Colab 中运行，并且遇到困难没有思路，可以向下滚动查看参考答案。
-<br><br><br><br><br><br><br><br><br><br>
+🛑 **STOP HERE**
 
----
+先完成题目并运行测试，再展开参考代码。
+
+<br><br><br><br><br><br><br><br><br><br>
 ## 参考代码与解析
 
 ### 代码
 
 ```python
 class Request:
-    """记录请求长度以及逻辑块到物理块的映射。"""
+    """记录逻辑序列长度，以及逻辑 Block 到物理 Block 的映射。
+
+    `block_table[i]` 是第 i 个逻辑 Block 对应的物理索引；物理索引不要求连续。"""
 
     def __init__(self, request_id: int, prompt_len: int):
         if request_id < 0 or prompt_len <= 0:
@@ -350,7 +323,6 @@ class Request:
         self.seq_len = prompt_len
         self.block_table: List[int] = []
 
-# TODO 0：计算 KV Cache 理论容量（答案区保留任务标记，下面填入参考实现）
 def estimate_kv_cache_bytes(num_blocks: int, block_size: int, num_layers: int, num_kv_heads: int, head_dim: int, dtype_bytes: int = 2) -> Dict[str, int]:
     """估算 KV Cache 理论容量；不代表 vLLM allocator 的实际峰值。"""
     values = (num_blocks, block_size, num_layers, num_kv_heads, head_dim, dtype_bytes)
@@ -364,73 +336,49 @@ def estimate_kv_cache_bytes(num_blocks: int, block_size: int, num_layers: int, n
 
 
 class KVCacheManager:
-    """用空闲块列表模拟 KV Cache 的分配、扩容、释放和恢复。"""
+    """用空闲块列表模拟 KV Cache 的分配、扩容、释放和恢复。
+
+    这里的物理池只保存教学用张量，不等同于 vLLM 的真实 KV Cache layout。"""
     def __init__(self, num_blocks: int, block_size: int, head_dim: int):
+        if num_blocks <= 0 or block_size <= 0 or head_dim <= 0:
+            raise ValueError('num_blocks、block_size 和 head_dim 必须为正数')
         self.num_blocks = num_blocks
         self.block_size = block_size
         self.head_dim = head_dim
-        
+
         # 给定实现：模拟预分配一块大显存池
         self.physical_kv_cache = torch.zeros(num_blocks, block_size, head_dim)
-        
+
         # 跟踪哪些物理块被占用了
         self.free_blocks: List[int] = list(range(num_blocks))
-        # prefix_key -> {'block_ids': [...], 'refcount': n}
-        self.prefix_cache: Dict[Tuple[int, ...], dict] = {}
-
-    def acquire_prefix(self, prefix_tokens: List[int]) -> List[int]:
-        """为相同 token 前缀共享物理 Block；这是简化的引用计数模型。"""
-        key = tuple(int(token) for token in prefix_tokens)
-        if not key:
-            raise ValueError('prefix_tokens 不能为空')
-        entry = self.prefix_cache.get(key)
-        if entry is not None:
-            entry['refcount'] += 1
-            return list(entry['block_ids'])
-        needed = (len(key) + self.block_size - 1) // self.block_size
-        if len(self.free_blocks) < needed:
-            raise RuntimeError('OOM')
-        block_ids = self.free_blocks[:needed]
-        del self.free_blocks[:needed]
-        self.prefix_cache[key] = {'block_ids': block_ids, 'refcount': 1}
-        return list(block_ids)
-
-    def release_prefix(self, prefix_tokens: List[int]):
-        key = tuple(int(token) for token in prefix_tokens)
-        entry = self.prefix_cache.get(key)
-        if entry is None:
-            raise KeyError('prefix 不存在或已释放')
-        entry['refcount'] -= 1
-        if entry['refcount'] == 0:
-            self.free_blocks.extend(entry['block_ids'])
-            self.free_blocks.sort()
-            del self.prefix_cache[key]
-
     def allocate_for_prefill(self, req: Request):
         """
         请求刚进来时 (Prefill阶段)，为它的 Prompt 长度分配所需的全部 Block
         """
-        # TODO 1: 计算需要的 block 数量（向上取整）
+        if req.block_table:
+            raise ValueError('请求已经完成 Prefill，不能重复分配')
+        # TODO 2（Prefill 分配）：先计算目标块数，再选择待提交的物理块。
         needed_blocks = (req.seq_len + self.block_size - 1) // self.block_size
-        
-        # TODO 2: 从 free_blocks 中弹出对应数量的 block 索引
+
         if len(self.free_blocks) < needed_blocks:
             raise RuntimeError("OOM")
-        
-        for _ in range(needed_blocks):
-            block_id = self.free_blocks.pop(0)
-            req.block_table.append(block_id)
+
+        allocated_blocks = self.free_blocks[:needed_blocks]
+        del self.free_blocks[:needed_blocks]
+        req.block_table.extend(allocated_blocks)
 
     def allocate_for_decode(self, req: Request):
         """
         自回归生成时 (Decode阶段)，检查序列长度。
         如果当前最后一个 Block 满了，则按需分配 1 个新 Block。
         """
+        if not req.block_table:
+            raise ValueError("Decode 追加前必须先分配请求块")
         new_seq_len = req.seq_len + 1
-        
-        # TODO 3: 判断是否需要新的 Block
-        is_new_block_needed = (new_seq_len % self.block_size) == 1
-        
+
+        # TODO 3（Decode 扩容）：计算追加后的长度，并判断是否进入新 Block。
+        is_new_block_needed = (new_seq_len + self.block_size - 1) // self.block_size > len(req.block_table)
+
         if is_new_block_needed:
             if not self.free_blocks:
                 raise RuntimeError("OOM")
@@ -438,174 +386,72 @@ class KVCacheManager:
             req.block_table.append(block_id)
         req.seq_len = new_seq_len
 
-    # TODO 4：计算请求的 Block 占用报告（答案区保留任务标记，下面填入参考实现）
     def allocation_report(self, req: Request) -> Dict[str, float]:
+        """报告有效长度、分配位置数、尾块余量与利用率。"""
         allocated_tokens = len(req.block_table) * self.block_size
         unused_tail_tokens = allocated_tokens - req.seq_len
         utilization = req.seq_len / allocated_tokens if allocated_tokens else 0.0
         return {'logical_tokens': req.seq_len, 'allocated_tokens': allocated_tokens, 'unused_tail_tokens': unused_tail_tokens, 'utilization': utilization}
 
     def release_request(self, req: Request):
-        # TODO 5：校验释放列表、归还物理块，并避免重复释放。
+        """归还请求专有块；拒绝无效索引和重复释放。"""
         released_block_ids = list(req.block_table)
         if not released_block_ids:
             raise ValueError('请求没有可释放的物理块，可能已经释放')
         if len(set(released_block_ids)) != len(released_block_ids):
             raise ValueError('block_table 不能包含重复物理块')
+        if any(block_id < 0 or block_id >= self.num_blocks for block_id in released_block_ids):
+            raise ValueError('请求包含越界物理块')
         if any(block_id in self.free_blocks for block_id in released_block_ids):
             raise ValueError('请求包含已释放的物理块')
         self.free_blocks.extend(released_block_ids)
         self.free_blocks.sort()
         req.block_table.clear()
 
-    # TODO 6：恢复逻辑连续 Cache（答案区保留任务标记，下面填入参考实现）
     def get_physical_cache(self, req: Request) -> torch.Tensor:
         """根据块表恢复逻辑连续的 KV Cache。"""
-        # TODO 6: 根据 req.block_table 的索引，从物理池中提取对应的块
+        # TODO 4（逻辑恢复）：按 Block Table 顺序读取并沿 token 维拼接。
+        if not req.block_table:
+            raise ValueError('请求没有可读取的物理块')
+        if any(block_id < 0 or block_id >= self.num_blocks for block_id in req.block_table):
+            raise ValueError('block_table 包含越界物理块')
         blocks = [self.physical_kv_cache[block_id] for block_id in req.block_table]
         cat_blocks = torch.cat(blocks, dim=0)
-        
+
         # 只截取真实 seq_len 长度返回
         return cat_blocks[:req.seq_len]
 
-def run_prefix_cache_extension_check():
-    """答案区扩展测试：验证相同前缀的 Block 共享和引用计数释放。"""
-    manager = KVCacheManager(num_blocks=4, block_size=4, head_dim=8)
-    prefix = [101, 102, 103, 104, 105]
-    first_ids = manager.acquire_prefix(prefix)
-    second_ids = manager.acquire_prefix(prefix)
-    assert first_ids == second_ids, '相同 prefix 应共享同一组物理 Block'
-    assert len(manager.free_blocks) == 2, 'Prefix Cache 命中不应重复申请 Block'
-    manager.release_prefix(prefix)
-    assert len(manager.free_blocks) == 2, '仍有引用时不能释放共享 Block'
-    manager.release_prefix(prefix)
-    assert manager.free_blocks == [0, 1, 2, 3], '引用计数归零后应归还 Block'
-    print('✅ Prefix Cache 扩展测试通过！')
 
-
-run_prefix_cache_extension_check()
 ```
 
 ### 解析
 
-**1. TODO 0：KV Cache 显存账本**
-- **实现方式**：单 token 的理论容量为 `2 * num_layers * num_kv_heads * head_dim * dtype_bytes`；再乘以 `block_size` 和 `num_blocks`。
-- **关键点**：前面的 `2` 表示 K、V 两份缓存；账本只描述容量，不包含 workspace、allocator reserved 或临时张量。
-- **证据边界**：这是 CPU 可验证的理论估算，不是 vLLM 的真实 GPU 显存峰值。
+#### TODO 1：KV Cache 容量账本
 
-**2. TODO 1：Prefill 计算所需 Block 数**
-- **实现方式**：`needed_blocks = (req.seq_len + self.block_size - 1) // self.block_size`。
-- **关键点**：向上取整，确保最后一个不满的 Block 也能容纳剩余 token。
-- **边界**：先检查空闲块数量，再修改请求和池状态。
+- 单 token 的容量同时包含 K 和 V，再乘以层数、KV Head 数、Head 维度和元素字节数。单 token、单 Block 和整个物理池的容量应逐级相等。
+- 容量账本测试检查三个层级的结果。
 
-**3. TODO 2：分配物理 Block**
-- **实现方式**：从 `free_blocks` 取出 `allocated_blocks`，按顺序写入 `req.block_table`。
-- **关键点**：`block_table[i]` 表示第 `i` 个逻辑 Block 对应的物理索引；物理索引不要求连续。
-- **边界**：资源不足时抛出 OOM，且不能留下半分配状态。
+#### TODO 2：Prefill 原子分配
 
-**4. TODO 3：Decode 跨块扩容**
-- **实现方式**：长度增加后，使用 `is_new_block_needed = (new_seq_len % block_size) == 1` 判断是否进入新块。
-- **关键点**：只在跨过 Block 边界时申请一个物理块，体现按需增长。
-- **边界**：本题只模拟块表更新，不实现真实 KV 写入和 Attention kernel。
+- 请求长度按 Block 大小向上取整，再一次性取得所需物理 Block。容量不足时，请求映射和空闲 Block 集合都不能留下半分配状态。
+- Prefill 分配和原子 OOM 测试检查成功与失败两条路径。
 
-**5. TODO 4：占用报告**
-- **实现方式**：用 `len(req.block_table) * block_size` 得到已分配 token 容量，再计算尾块浪费和利用率。
-- **关键点**：报告同时保留逻辑 token 数和物理分配容量，不能把两者混成一个显存数字。
+#### TODO 3：Decode 跨块扩容
 
-**6. TODO 5：请求释放与 Block 复用**
-- **实现方式**：复制 `req.block_table`，校验物理块没有重复或已经回到空闲池，再归还 `free_blocks` 并清空块表。
-- **测试对应**：原子 OOM 测试检查失败不改变状态，释放复用测试检查池状态恢复。
+- 追加 token 后只有跨过当前 Block 边界时才申请新的物理 Block。普通追加不改变 Block 数；扩容失败时长度和映射保持不变。
+- 尾块内追加、跨边界追加和无空闲 Block 测试分别覆盖这些条件。
 
-**7. TODO 6：按块表恢复逻辑 Cache**
-- **实现方式**：按照 `req.block_table` 读取物理块，沿 token 维拼接，再截断到 `req.seq_len`。
-- **关键点**：这展示了逻辑地址与物理地址解耦；真实 PagedAttention 会在 kernel 中按块读取，不需要先拼成连续张量。
+#### TODO 4：恢复逻辑缓存
 
-**本节能得出的结论**
-- 可以解释 Block Table、按需分配、跨块扩容、释放复用和尾块碎片。
-- 可以计算 KV Cache 的理论容量，并观察 block_size、dtype 和 KV heads 的影响。
-
-**本节不能得出的结论**
-- 不能根据 CPU 模拟推断 vLLM 的 TTFT、吞吐、GPU 峰值显存或 kernel 效率。
-- Continuous Batching、Prefix Cache 和真实 serving 调度分别在 70、69 及真实 backend 项目中验证。
-### Step 5: 可选 GPU 机制探针
-
-这一组实验只把 Block 池和连续预留策略放到 GPU 上，观察理论账本与 CUDA 分配结果的关系。它不启动 vLLM，也不代表真实 PagedAttention kernel、TTFT 或吞吐收益。
-
-| 对照 | GPU 上分配的对象 | 观察指标 |
-|---|---|---|
-| Block 池 | 按请求实际长度向上取整后的共享池 | 物理分配 token、尾块浪费、peak allocated |
-| 连续预留 | 每个请求都预留相同最大长度 | 预留 token、peak allocated |
-
-只有 `RUN_MODE = 'real_gpu'` 才会创建 CUDA 张量；默认 `dry_run` 只检查配置，不占用 GPU。
-
-```python
-# GPU 可选实验配置：先运行 dry_run 检查参数，再改为 real_gpu。
-RUN_MODE = 'dry_run'  # dry_run / real_gpu
-GPU_PROBE = {
-    'request_lengths': [17, 33, 65, 129],
-    'max_reserved_len': 256,
-    'block_size': 16,
-    'head_dim': 64,
-    'dtype': 'float16',
-}
-
-def run_paged_memory_probe(run_mode='dry_run', config=None):
-    """比较合成 Block 池和连续预留的 GPU 分配量。
-
-    这里的张量形状只有 [token, head_dim]，用于观察分配量差异；
-    它不是包含 layer/KV-head/block-table 的真实 vLLM cache layout。
-    """
-    import json
-    import torch
-    config = dict(config or GPU_PROBE)
-    lengths = config['request_lengths']
-    block_size = config['block_size']
-    dtype = getattr(torch, config['dtype'])
-    paged_tokens = sum((length + block_size - 1) // block_size * block_size for length in lengths)
-    contiguous_tokens = len(lengths) * config['max_reserved_len']
-    plan = {
-        'request_lengths': lengths,
-        'paged_allocated_tokens': paged_tokens,
-        'contiguous_reserved_tokens': contiguous_tokens,
-        'tail_waste_tokens': paged_tokens - sum(lengths),
-        'synthetic_tensor_shape': [paged_tokens, config['head_dim']],
-        'layout_note': '仅用于 CUDA 分配探针，不代表真实 PagedAttention kernel',
-        'evidence_level': 'synthetic_gpu_memory_probe',
-    }
-    if run_mode == 'dry_run':
-        print(json.dumps({'mode': run_mode, 'plan': plan}, ensure_ascii=False, indent=2))
-        return plan
-    if run_mode != 'real_gpu':
-        raise ValueError("RUN_MODE 只能是 dry_run 或 real_gpu")
-    if not torch.cuda.is_available():
-        raise RuntimeError('real_gpu 模式需要 CUDA')
-    device = torch.device('cuda')
-    results = {}
-    for name, tokens in [('paged', paged_tokens), ('contiguous', contiguous_tokens)]:
-        torch.cuda.empty_cache()
-        torch.cuda.reset_peak_memory_stats(device)
-        tensor = torch.empty((tokens, config['head_dim']), dtype=dtype, device=device)
-        torch.cuda.synchronize(device)
-        results[name] = {
-            'allocated_tokens': tokens,
-            'peak_allocated_mb': round(torch.cuda.max_memory_allocated(device) / 2**20, 2),
-        }
-        del tensor
-    torch.cuda.empty_cache()
-    result = {'mode': run_mode, 'plan': plan, 'results': results, 'device': torch.cuda.get_device_name(0)}
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    return result
-
-run_paged_memory_probe(RUN_MODE, GPU_PROBE)
-```
-
+- 按照逻辑映射表的顺序读取物理 Block，再截断到真实逻辑序列长度。物理索引可以不连续，但恢复后的 token 顺序必须连续。
+- 非连续物理映射和尾块截断测试检查恢复结果。
 ## 相关阅读
 
-完成本节的 Block Table 和物理块管理模拟后，可以沿着“分页缓存机制 → 推理引擎实现 → 缓存复用与调度”继续阅读。
+继续观察共享引用如何限制回收，以及前缀索引怎样找到可复用状态。
 
 - [Efficient Memory Management for Large Language Model Serving with PagedAttention 原论文](https://arxiv.org/abs/2309.06180)
 - [vLLM 官方仓库](https://github.com/vllm-project/vllm)
 - [vLLM 官方文档](https://docs.vllm.ai/en/latest/)
-- [24. SGLang RadixAttention | SGLang 基数注意力](./24_SGLang_RadixAttention.md)
-- [34. Prefix Caching and Chunked Prefill | 前缀缓存与分块预填充](./34_Prefix_Caching_and_Chunked_Prefill.md)
-- [37. KV Cache Scheduling | KV Cache 调度](./37_KV_Cache_Scheduling.md)
+- [24. Prefix Cache Matching and Reuse | Prefix Cache 匹配与复用](./24_Prefix_Cache_Matching_and_Reuse.md)
+- [34. SGLang RadixAttention | SGLang 基数注意力](./34_SGLang_RadixAttention.md)
+- [37. KV Cache Lifecycle and Capacity Control | KV Cache 生命周期与容量控制](./37_KV_Cache_Lifecycle_and_Capacity_Control.md)

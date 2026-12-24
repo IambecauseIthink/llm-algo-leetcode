@@ -1,30 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 720" role="img" aria-labelledby="title desc">
-  <title id="title">MoE 负载均衡训练机制</title>
-  <desc id="desc">路由分布经过统计形成负载均衡损失，反向传播后约束路由器避免专家塌缩。</desc>
-  <defs>
-    <linearGradient id="bg" x1="0" x2="1" y1="0" y2="1"><stop offset="0%" stop-color="#f8fafc"/><stop offset="100%" stop-color="#ecfdf5"/></linearGradient>
-    <style>
-      .title { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 30px; font-weight: 700; fill: #0f172a; }
-      .sub { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 16px; font-weight: 500; fill: #475569; }
-      .label { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 18px; font-weight: 700; fill: #111827; }
-      .small { font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 14px; font-weight: 500; fill: #334155; }
-      .box { stroke-width: 3; rx: 18; ry: 18; }
-      .flow { stroke: #475569; stroke-width: 4; fill: none; marker-end: url(#arrow); }
-    </style>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#475569"/></marker>
-  </defs>
-  <rect width="1600" height="720" fill="url(#bg)"/>
-  <text x="60" y="60" class="title">MoE 负载均衡：让路由真正可训练</text>
-  <text x="60" y="90" class="sub">统计“路由器想选谁”和“实际分给谁”，把专家拥塞转成可优化的训练信号</text>
-
-  <rect x="70" y="250" width="220" height="100" class="box" fill="#fff7ed" stroke="#f59e0b"/><text x="180" y="290" text-anchor="middle" class="label">路由输出</text><text x="180" y="318" text-anchor="middle" class="small">概率 P 与 Top-K 分配</text>
-  <rect x="360" y="180" width="240" height="100" class="box" fill="#eff6ff" stroke="#3b82f6"/><text x="480" y="220" text-anchor="middle" class="label">概率分布 P</text><text x="480" y="248" text-anchor="middle" class="small">路由器的偏好</text>
-  <rect x="360" y="390" width="240" height="100" class="box" fill="#eff6ff" stroke="#3b82f6"/><text x="480" y="430" text-anchor="middle" class="label">分配比例 f</text><text x="480" y="458" text-anchor="middle" class="small">实际专家负载</text>
-  <rect x="700" y="250" width="250" height="100" class="box" fill="#f5f3ff" stroke="#8b5cf6"/><text x="825" y="290" text-anchor="middle" class="label">辅助损失</text><text x="825" y="318" text-anchor="middle" class="small">比较 P 与 f 的偏斜</text>
-  <rect x="1050" y="250" width="220" height="100" class="box" fill="#ecfccb" stroke="#65a30d"/><text x="1160" y="290" text-anchor="middle" class="label">总损失</text><text x="1160" y="318" text-anchor="middle" class="small">任务损失 + 辅助项</text>
-  <rect x="1360" y="250" width="170" height="100" class="box" fill="#fff1f2" stroke="#e11d48"/><text x="1445" y="290" text-anchor="middle" class="label">更新路由器</text><text x="1445" y="318" text-anchor="middle" class="small">反向传播</text>
-
-  <path d="M290 300 C325 300 325 230 360 230" class="flow"/><path d="M290 300 C325 300 325 440 360 440" class="flow"/><path d="M600 230 C650 230 660 300 700 300" class="flow"/><path d="M600 440 C650 440 660 300 700 300" class="flow"/><path d="M950 300 L1050 300" class="flow"/><path d="M1270 300 L1360 300" class="flow"/>
-  <text x="70" y="570" class="small">失衡时：少数专家过载，其他专家空闲，容量浪费并可能出现 token 丢弃或通信热点。</text>
-  <text x="70" y="605" class="small">均衡时：专家利用率更接近，稀疏激活带来的容量和计算优势才更容易兑现。</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="470" viewBox="0 0 1500 470" role="img" aria-labelledby="title desc">
+<title id="title">MoE两种均衡反馈分别改变什么</title><desc id="desc">同一批路由统计形成两种反馈：辅助损失经反向更新路由参数；无辅助路径直接更新选择偏置。两条不是默认同时启用的步骤。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker><marker id="blue" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#2563eb"/></marker><marker id="red" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#e11d48"/></marker><marker id="purple" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#7c3aed"/></marker>
+<style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#172033}.title{font-size:26px;font-weight:700}.sub{font-size:17px;fill:#475569}.head{font-size:18px;font-weight:700}.body{font-size:17px}.small{font-size:15px;fill:#475569}.node{stroke-width:2;rx:12}.flow{stroke:#475569;stroke-width:2.5;fill:none;marker-end:url(#arrow)}.read{stroke:#2563eb;stroke-width:2.5;fill:none;marker-end:url(#blue)}.grad{stroke:#e11d48;stroke-width:2.5;stroke-dasharray:7 5;fill:none;marker-end:url(#red)}.control{stroke:#7c3aed;stroke-width:2.5;stroke-dasharray:7 5;fill:none;marker-end:url(#purple)}</style></defs>
+<rect width="1500" height="470" fill="#f8fafc" data-layout-role="decoration"/>
+<text x="55" y="48" class="title" text-anchor="start">辅助损失更新路由参数，无辅助均衡直接调整选择偏置</text>
+<text x="55" y="80" class="sub" text-anchor="start">两条路径作为方案对照：都读取本批负载，但写入不同的训练状态。</text>
+<rect x="55" y="190" width="230" height="90" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="170" y="219" class="head" text-anchor="middle">本批路由输出</text>
+<text x="170" y="246" class="body" text-anchor="middle">完整概率与Top-K编号</text>
+<rect x="355" y="190" width="230" height="90" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="470" y="219" class="head" text-anchor="middle">统计专家负载</text>
+<text x="470" y="246" class="body" text-anchor="middle">Pᵢ、fᵢ与分配计数</text>
+<text x="660" y="111" class="small" text-anchor="start">辅助损失路径</text>
+<rect x="660" y="130" width="230" height="80" class="node" fill="#fef3c7" stroke="#d97706"/>
+<text x="775" y="159" class="head" text-anchor="middle">构造均衡辅助项</text>
+<text x="775" y="186" class="body" text-anchor="middle">α E Σᵢ fᵢ Pᵢ</text>
+<rect x="950" y="130" width="230" height="80" class="node" fill="#fef3c7" stroke="#d97706"/>
+<text x="1065" y="159" class="head" text-anchor="middle">加入训练总损失</text>
+<text x="1065" y="186" class="body" text-anchor="middle">L_task + L_balance</text>
+<rect x="1240" y="130" width="205" height="80" class="node" fill="#ede9fe" stroke="#7c3aed"/>
+<text x="1342.5" y="159" class="head" text-anchor="middle">反向与优化器更新</text>
+<text x="1342.5" y="186" class="body" text-anchor="middle">路由器参数 θ</text>
+<text x="660" y="281" class="small" text-anchor="start">无辅助偏置路径</text>
+<rect x="660" y="300" width="230" height="80" class="node" fill="#dcfce7" stroke="#15803d"/>
+<text x="775" y="329" class="head" text-anchor="middle">计算相对负载误差</text>
+<text x="775" y="356" class="body" text-anchor="middle">专家计数与平均计数比较</text>
+<rect x="950" y="300" width="230" height="80" class="node" fill="#dcfce7" stroke="#15803d"/>
+<text x="1065" y="329" class="head" text-anchor="middle">直接更新选择偏置</text>
+<text x="1065" y="356" class="body" text-anchor="middle">b ← b − η e</text>
+<rect x="1240" y="300" width="205" height="80" class="node" fill="#ede9fe" stroke="#7c3aed"/>
+<text x="1342.5" y="329" class="head" text-anchor="middle">下一批次选择</text>
+<text x="1342.5" y="356" class="body" text-anchor="middle">读取新的偏置 b</text>
+<path id="routing-to-stats" d="M285 235H355" class="flow"/>
+<path id="stats-to-aux" d="M585 215H620V170H660" class="flow"/>
+<path id="stats-to-bias-error" d="M585 255H620V340H660" class="flow"/>
+<path id="aux-to-total" d="M890 170H950" class="flow"/>
+<path id="loss-to-parameter-update" d="M1180 170H1240" class="flow"/>
+<path id="error-to-bias" d="M890 340H950" class="flow"/>
+<path id="bias-to-next-routing" d="M1180 340H1240" class="flow"/>
+<text x="55" y="442" class="sub" text-anchor="start">辅助项通过梯度影响θ；偏置路径按负载统计更新b。容量、任务质量与通信表现需要分别观察。</text>
 </svg>

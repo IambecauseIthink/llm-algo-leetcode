@@ -1,12 +1,48 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 560" role="img" aria-labelledby="title desc">
-<title id="title">Tensor Parallelism 的通信位置</title><desc id="desc">列并行产生分片输出并通过 All-Gather，行并行产生局部结果并通过 All-Reduce。</desc>
-<defs><linearGradient id="bg" x1="0" x2="1"><stop stop-color="#f8fafc"/><stop offset="1" stop-color="#eef2ff"/></linearGradient><style>
-.title{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:28px;font-weight:700;fill:#0f172a}.sub{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:15px;font-weight:500;fill:#475569}.label{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:18px;font-weight:700;fill:#111827}.small{font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;font-size:13px;font-weight:500;fill:#334155}.box{stroke-width:3;rx:16;ry:16}.flow{stroke:#475569;stroke-width:4;fill:none;marker-end:url(#arrow)}</style><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker></defs>
-<rect width="1500" height="560" fill="url(#bg)"/><text x="60" y="54" class="title">Tensor Parallelism：切分方向决定通信算子</text><text x="60" y="82" class="sub">Column Parallel 拼接输出，Row Parallel 聚合局部结果</text>
-<rect x="80" y="200" width="220" height="100" class="box" fill="#fff7ed" stroke="#f59e0b"/><text x="190" y="240" text-anchor="middle" class="label">局部输入 / 权重</text><text x="190" y="270" text-anchor="middle" class="small">分片后参与计算</text>
-<rect x="390" y="110" width="300" height="120" class="box" fill="#eff6ff" stroke="#3b82f6"/><text x="540" y="155" text-anchor="middle" class="label">Column Parallel</text><text x="540" y="185" text-anchor="middle" class="small">得到 Y1、Y2 等分片输出</text><text x="540" y="210" text-anchor="middle" class="small">All-Gather 拼接 Y</text>
-<rect x="390" y="350" width="300" height="120" class="box" fill="#f5f3ff" stroke="#8b5cf6"/><text x="540" y="395" text-anchor="middle" class="label">Row Parallel</text><text x="540" y="425" text-anchor="middle" class="small">得到局部结果 Y1、Y2</text><text x="540" y="450" text-anchor="middle" class="small">All-Reduce 求和 Y</text>
-<rect x="880" y="200" width="250" height="100" class="box" fill="#ecfccb" stroke="#65a30d"/><text x="1005" y="240" text-anchor="middle" class="label">下一层输入</text><text x="1005" y="270" text-anchor="middle" class="small">可继续保留局部布局</text>
-<rect x="1220" y="200" width="210" height="100" class="box" fill="#fff1f2" stroke="#e11d48"/><text x="1325" y="240" text-anchor="middle" class="label">完整输出</text><text x="1325" y="270" text-anchor="middle" class="small">Y = XW</text>
-<path d="M300 230C340 190 350 170 390 170" class="flow"/><path d="M300 270C340 370 350 410 390 410" class="flow"/><path d="M690 170C770 170 800 230 880 230" class="flow"/><path d="M690 410C770 410 800 270 880 270" class="flow"/><path d="M1130 250L1220 250" class="flow"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="620" viewBox="0 0 1500 620" role="img" aria-labelledby="title desc">
+<title id="title">先检查Head映射再执行Attention TP</title><desc id="desc">Q头数8，KV头数2，TP为4时，每rank分配2个Q头，KV头各复制到两个rank；各rank本地Attention及输出投影后归约。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker>
+<style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#172033}.title{font-size:26px;font-weight:700}.sub{font-size:17px;fill:#475569}.head{font-size:20px;font-weight:700}.body{font-size:18px}.small{font-size:16px;fill:#475569}.node{stroke-width:2;rx:12}.flow{stroke:#475569;stroke-width:2.5;fill:none;marker-end:url(#arrow)}.save{stroke:#15803d;stroke-width:2.5;stroke-dasharray:7 5;fill:none;marker-end:url(#arrow)}</style></defs>
+<rect width="1500" height="620" fill="#f8fafc" data-layout-role="decoration"/>
+<text x="55" y="48" class="title" text-anchor="start">先确定Head能怎样分配，再进入本地Attention</text>
+<text x="55" y="80" class="sub" text-anchor="start">具体示例：8个Query Head、2个KV Head、4个TP rank。KV Head数小于rank数，采用复制映射。</text>
+<rect x="55" y="145" width="260" height="80" class="node" fill="#dbeafe" stroke="#2563eb"/>
+<text x="185" y="174" class="head" text-anchor="middle">检查Head数量</text>
+<text x="185" y="200" class="body" text-anchor="middle">Q可均分；KV可分片或复制</text>
+<rect x="405" y="145" width="310" height="80" class="node" fill="#dcfce7" stroke="#15803d"/>
+<text x="560" y="174" class="head" text-anchor="middle">本例映射通过</text>
+<text x="560" y="200" class="body" text-anchor="middle">每rank 2个Q头、1个KV头</text>
+<path id="validate-to-plan" d="M315 185H405" class="flow"/>
+<text x="55" y="263" class="small" text-anchor="start">无法均匀映射的配置在这里报错</text>
+<rect x="55" y="315" width="310" height="210" rx="12" fill="#fff" stroke="#cbd5e1" data-layout-role="panel"/>
+<text x="210" y="348" class="head" text-anchor="middle">rank 0</text>
+<text x="210" y="383" class="head" text-anchor="middle">Q0、Q1 → KV0</text>
+<text x="210" y="421" class="body" text-anchor="middle">本地Attention → 输出投影分片</text>
+<rect x="75" y="440" width="270" height="54" rx="8" fill="#dbeafe" stroke="#2563eb" data-layout-role="glyph-group"/>
+<text x="210" y="474" class="body" text-anchor="middle">局部输出部分和 Y₀</text>
+<rect x="415" y="315" width="310" height="210" rx="12" fill="#fff" stroke="#cbd5e1" data-layout-role="panel"/>
+<text x="570" y="348" class="head" text-anchor="middle">rank 1</text>
+<text x="570" y="383" class="head" text-anchor="middle">Q2、Q3 → KV0</text>
+<text x="570" y="421" class="body" text-anchor="middle">本地Attention → 输出投影分片</text>
+<rect x="435" y="440" width="270" height="54" rx="8" fill="#dbeafe" stroke="#2563eb" data-layout-role="glyph-group"/>
+<text x="570" y="474" class="body" text-anchor="middle">局部输出部分和 Y₁</text>
+<rect x="775" y="315" width="310" height="210" rx="12" fill="#fff" stroke="#cbd5e1" data-layout-role="panel"/>
+<text x="930" y="348" class="head" text-anchor="middle">rank 2</text>
+<text x="930" y="383" class="head" text-anchor="middle">Q4、Q5 → KV1</text>
+<text x="930" y="421" class="body" text-anchor="middle">本地Attention → 输出投影分片</text>
+<rect x="795" y="440" width="270" height="54" rx="8" fill="#dbeafe" stroke="#2563eb" data-layout-role="glyph-group"/>
+<text x="930" y="474" class="body" text-anchor="middle">局部输出部分和 Y₂</text>
+<rect x="1135" y="315" width="310" height="210" rx="12" fill="#fff" stroke="#cbd5e1" data-layout-role="panel"/>
+<text x="1290" y="348" class="head" text-anchor="middle">rank 3</text>
+<text x="1290" y="383" class="head" text-anchor="middle">Q6、Q7 → KV1</text>
+<text x="1290" y="421" class="body" text-anchor="middle">本地Attention → 输出投影分片</text>
+<rect x="1155" y="440" width="270" height="54" rx="8" fill="#dbeafe" stroke="#2563eb" data-layout-role="glyph-group"/>
+<text x="1290" y="474" class="body" text-anchor="middle">局部输出部分和 Y₃</text>
+<text x="850" y="275" class="small" text-anchor="middle">映射展开如下；同号KV在不同rank保存副本</text>
+<rect x="480" y="548" width="540" height="44" rx="8" fill="#ede9fe" stroke="#7c3aed" data-layout-role="glyph-group"/>
+<text x="750" y="578" class="head" text-anchor="middle">All-Reduce求和 → 每rank的完整输出</text>
+<path id="reduce-rank-0" d="M210 494V520H520V548" class="flow"/>
+<path id="reduce-rank-1" d="M570 494V520H670V548" class="flow"/>
+<path id="reduce-rank-2" d="M930 494V520H830V548" class="flow"/>
+<path id="reduce-rank-3" d="M1290 494V520H980V548" class="flow"/>
+<text x="750" y="616" class="small" text-anchor="middle">对照：KV头可均分时采用分片；复制倍数由TP大小与KV头数共同决定。</text>
 </svg>

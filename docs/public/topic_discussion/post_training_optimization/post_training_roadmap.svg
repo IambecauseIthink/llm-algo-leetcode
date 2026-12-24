@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="538" viewBox="0 0 680 538" role="img" aria-labelledby="title desc">
+  <title id="title">后训练怎么选路线</title>
+  <desc id="desc">路线从可重复的答错案例出发。相同案例可比较提示、检索、工具和训练。监督微调用示范，离线优化用已有的偏好反馈，在线优化用新生成答案的奖励。独立评测用于比较改进结果，蒸馏是单独的实验。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0L8 4L0 8Z" fill="#475569"/>
+    </marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #172033; }
+      .title { font-size: 30px; font-weight: 700; }
+      .label { font-size: 26px; font-weight: 700; }
+      .choice { font-size: 24px; font-weight: 600; }
+      .branch { font-size: 22px; font-weight: 650; }
+      .note { font-size: 21px; fill: #475569; }
+      .node { stroke-width: 2; }
+      .line { fill: none; stroke: #475569; stroke-width: 2.4; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="680" height="538" rx="24" fill="#F8FAFC" data-layout-role="background"/>
+  <rect x="12" y="12" width="656" height="514" rx="18" fill="#FFFFFF" stroke="#CBD5E1" data-layout-role="panel"/>
+  <text x="32" y="52" class="title">后训练怎么选路线</text>
+
+  <rect id="retest" x="210" y="69" width="260" height="48" rx="12" class="node" fill="#E0F2FE" stroke="#0284C7"/>
+  <text x="340" y="102" class="label" text-anchor="middle">复测失败样本</text>
+  <path data-source="retest" data-target="decision" d="M340 117V133" class="line"/>
+
+  <rect id="decision" x="210" y="133" width="260" height="48" rx="12" class="node" fill="#E0F2FE" stroke="#0284C7"/>
+  <text x="340" y="166" class="label" text-anchor="middle">需要训练吗？</text>
+  <path data-source="decision" data-target="no-training" d="M272 181V199H170V226" class="line"/>
+  <path data-source="decision" data-target="training" d="M408 181V199H510V226" class="line"/>
+  <text x="157" y="219" class="branch" text-anchor="end">暂不训练</text>
+  <text x="523" y="219" class="branch">需要训练</text>
+
+  <rect id="no-training" x="28" y="226" width="284" height="51" rx="12" class="node" fill="#E0F2FE" stroke="#0284C7"/>
+  <text x="170" y="259" class="choice" text-anchor="middle">改提示、补检索或接工具</text>
+  <path data-source="no-training" data-target="retest-with-fix" d="M170 277V306" class="line"/>
+  <rect id="retest-with-fix" x="28" y="306" width="284" height="52" rx="12" class="node" fill="#E0F2FE" stroke="#0284C7"/>
+  <text x="170" y="340" class="choice" text-anchor="middle">用同一批样本复测</text>
+
+  <rect id="training" x="368" y="226" width="284" height="51" rx="12" class="node" fill="#FFF7ED" stroke="#C2410C"/>
+  <text x="510" y="259" class="choice" text-anchor="middle">按手头的反馈选方法</text>
+  <path data-source="training" data-target="methods" d="M510 277V292" class="line"/>
+  <rect id="methods" x="368" y="292" width="284" height="111" rx="12" class="node" fill="#FFF7ED" stroke="#C2410C"/>
+  <text x="510" y="323" class="choice" text-anchor="middle">有示范 → 监督微调</text>
+  <text x="510" y="357" class="choice" text-anchor="middle">有偏好 → 离线优化</text>
+  <text x="510" y="391" class="choice" text-anchor="middle">新答案可评分 → 在线优化</text>
+
+  <path data-source="retest-with-fix" data-target="evaluation" d="M170 358V415H276V432" class="line"/>
+  <path data-source="methods" data-target="evaluation" d="M510 403V415H404V432" class="line"/>
+  <rect id="evaluation" x="141" y="432" width="398" height="50" rx="12" class="node" fill="#DCFCE7" stroke="#15803D"/>
+  <text x="340" y="466" class="label" text-anchor="middle">独立评测，决定是否采用</text>
+
+  <text x="340" y="511" class="note" text-anchor="middle">可选 · 用教师反馈蒸馏学生，同样做独立评测</text>
+</svg>
